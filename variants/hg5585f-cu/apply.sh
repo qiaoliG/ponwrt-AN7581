@@ -11,6 +11,7 @@
 #   3. Cleans uci-defaults / sysupgrade.conf / tuning scripts of references to
 #      those removed stacks, and sets the default LAN IP to 192.168.0.1.
 #   4. Removes Honk-only kernel modules and eBPF/BTF options from the configs.
+#   5. Adds dnsproxy + luci-app-wechatpush (tty228 master) to the variant config.
 # ==============================================================================
 set -euo pipefail
 
@@ -43,9 +44,33 @@ rm -rf files/usr/share/awavenue
 # 3. firewall4: drop the honk PPE offload gate patch (004/007 still apply cleanly)
 rm -f package/network/config/firewall4/patches/002-firewall4-add-honk-ppe-offload-gate.patch
 
+# 4. WeChatPush: use tty228 upstream master (3.6.13+) instead of the older copy
+#    bundled in the luci feed (3.6.12). Cloned into package/ so it wins over the
+#    feed; customize.sh drops the feed copy right after `feeds install -a`.
+if [ "${HG5585F_CU_SKIP_WECHATPUSH:-0}" != "1" ]; then
+    echo "=== [HG5585F-CU clean] Fetching luci-app-wechatpush (tty228 master) ==="
+    rm -rf package/luci-app-wechatpush
+    wp_ok=0
+    for attempt in 1 2 3; do
+        if git clone --depth 1 https://github.com/tty228/luci-app-wechatpush.git package/luci-app-wechatpush; then
+            wp_ok=1
+            break
+        fi
+        rm -rf package/luci-app-wechatpush
+        sleep 3
+    done
+    if [ "$wp_ok" != "1" ] || [ ! -f package/luci-app-wechatpush/Makefile ]; then
+        echo "::error title=apply.sh::failed to clone tty228/luci-app-wechatpush"
+        exit 1
+    fi
+    rm -rf package/luci-app-wechatpush/.github
+    echo "--> luci-app-wechatpush $(grep -m1 '^PKG_VERSION:=' package/luci-app-wechatpush/Makefile || true)"
+fi
+
 echo "=== [HG5585F-CU clean] Patching shared config/scripts in workspace ==="
 
-python3 - "$PY_ROOT" <<'PY'
+PY_LOG="$(mktemp)"
+if ! python3 - "$PY_ROOT" >"$PY_LOG" 2>&1 <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -348,12 +373,55 @@ rel = cut_block(rel,
 rel = cut_block(rel,
     "# NFQUEUE Transparent Redirection\n",
     "CONFIG_PACKAGE_kmod-ipt-nfqueue=y\n")
+
+# --- 3) HG5585F-CU extra packages -----------------------------------------
+# ddns-scripts + ddns-scripts-cloudflare + luci-app-ddns already come from the
+# upstream release.config (section 6) and luci-theme-bootstrap is already =y in
+# configs/an7581.config, so only dnsproxy + wechatpush need to be added here.
+EXTRA = (
+    "\n# ---------------------------------------------------------\n"
+    "# 9. HG5585F-CU Extra Plugins (variant-specific)\n"
+    "# ---------------------------------------------------------\n"
+    "# AdGuard dnsproxy (DoH/DoT/DoQ/DNSCrypt DNS proxy, UCI /etc/config/dnsproxy)\n"
+    "CONFIG_PACKAGE_dnsproxy=y\n"
+    "# WeChat / Telegram / Mail push notifications (tty228/luci-app-wechatpush master)\n"
+    "CONFIG_PACKAGE_luci-app-wechatpush=y\n"
+    "CONFIG_PACKAGE_luci-i18n-wechatpush-zh-cn=y\n"
+    "# Inherited from upstream configs, listed here for clarity:\n"
+    "#   ddns-scripts + ddns-scripts-cloudflare + luci-app-ddns + luci-i18n-ddns-zh-cn (release.config)\n"
+    "#   luci-theme-bootstrap (configs/an7581.config)\n"
+)
+rel = rel.rstrip("\n") + "\n" + EXTRA
+
 rel = filter_removed(rel)
 (outdir / "release.config").write_text(rel, encoding="utf-8", newline="")
+
+# ---------------------------------------------------------------------------
+# scripts/customize.sh: drop the luci feed copy of luci-app-wechatpush after
+# `feeds install -a`, so only the tty228 clone in package/ is built.
+# ---------------------------------------------------------------------------
+csh = "scripts/customize.sh"
+t = (root / csh).read_text(encoding="utf-8", newline="")
+MARK = "# [HG5585F-CU] drop older luci feed copy of luci-app-wechatpush"
+if MARK not in t:
+    t = t.rstrip("\n") + "\n\n" + (
+        MARK + " (we ship tty228 master in package/)\n"
+        "rm -rf ./package/feeds/luci/luci-app-wechatpush\n"
+        "rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true\n"
+    )
+    (root / csh).write_text(t, encoding="utf-8", newline="")
 
 print("[OK] workspace patched for HG5585F-CU clean variant")
 print(f"     generated {outdir.relative_to(root)}/hg5585f-cu.config ({len(dev_cfg.splitlines())} lines)")
 print(f"     generated {outdir.relative_to(root)}/release.config ({len(rel.splitlines())} lines)")
 PY
+then
+    echo "::error title=apply.sh python stage failed::$(tail -n 20 "$PY_LOG" | tr '\n' '|' | tr -d '\r' | cut -c1-1200)"
+    cat "$PY_LOG"
+    rm -f "$PY_LOG"
+    exit 1
+fi
+cat "$PY_LOG"
+rm -f "$PY_LOG"
 
 echo "=== [HG5585F-CU clean] Done ==="

@@ -42,6 +42,19 @@ git push --force-with-lease origin hg5585f-cu
    - 设备只保留 `fiberhome_hg5585f-cu`；
    - 关闭 Honk 专用内核 BTF/eBPF/KPROBES 选项与代理专用 kmod；
    - 移除 Honk / Lucky / AWAvenue / Tailscale 相关软件包。
+7. 追加本变体额外插件（见下节）。
+8. 克隆 `tty228/luci-app-wechatpush` 最新 `master` 到 `package/`，并在
+   `customize.sh` 末尾删除 `feeds install -a` 产生的旧版 feed 副本
+   （luci feed 里是 3.6.12，缺少 2026-10 的 fw4/黑名单转发修复）。
+
+## 额外插件
+
+| 插件 | 配置项 | 来源 |
+| --- | --- | --- |
+| AdGuard dnsproxy | `CONFIG_PACKAGE_dnsproxy=y` | immortalwrt/packages `net/dnsproxy`（仅命令行 + procd init + `/etc/config/dnsproxy`，默认未启用；feeds 内无官方 LuCI 页面） |
+| wechatpush | `CONFIG_PACKAGE_luci-app-wechatpush=y` + `luci-i18n-wechatpush-zh-cn` | 直接克隆 `https://github.com/tty228/luci-app-wechatpush` master（当前 3.6.13），自动带上 `iputils-arping`、`curl`、`jq`、`bash`、`luci-lua-runtime` 依赖；流量统计/硬盘/宿主机检测子选项保持默认关闭 |
+| DDNS + Cloudflare | `ddns-scripts`、`ddns-scripts-cloudflare`、`luci-app-ddns`、`luci-i18n-ddns-zh-cn` | 上游 `configs/release.config` 已自带（`ddns-scripts-services` 由依赖自动选中） |
+| Bootstrap 主题 | `luci-theme-bootstrap` | 上游 `configs/an7581.config` 已为 `=y`，无需额外改动；固件默认主题仍是 Maofan（`luci.main.mediaurlbase`） |
 
 ## 使用
 
@@ -51,9 +64,9 @@ git push --force-with-lease origin hg5585f-cu
 
 产物在 Actions Artifacts `PonWrt-HG5585F-CU-clean-firmware` 中（含
 sysupgrade/recovery itb、manifest、sha256），并发布到 GitHub Releases，
-标签形如 `hg5585f-cu-v2027.01.01-1200`。
+标签形如 `hg5585f-cu-v<run_number>-<run_attempt>`（如 `hg5585f-cu-v3-1`）。
 
-本地预演清理可执行：
+本地预演清理可执行（离线/不想联网克隆 wechatpush 时加 `HG5585F_CU_SKIP_WECHATPUSH=1`）：
 
 ```bash
 bash variants/hg5585f-cu/apply.sh
