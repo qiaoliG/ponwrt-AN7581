@@ -1,0 +1,73 @@
+# PonWrt HG5585F-CU（联通版）精简编译变体
+
+本目录配合 `.github/workflows/build-hg5585f-cu.yml` 使用，位于独立分支
+`hg5585f-cu`；`master` 保持与上游一致，不做任何自定义提交。
+
+构建时由 `apply.sh` 在当前工作区内完成清理与配置生成，不会改动仓库中的
+`configs/`、`files/`、`package/` 原文件。
+
+## 分支与跟随上游
+
+- `master`：纯上游镜像。
+- `hg5585f-cu`：只包含本目录与 `.github/workflows/build-hg5585f-cu.yml`。
+
+上游更新后：
+
+```bash
+git fetch upstream
+git checkout master
+git merge --ff-only upstream/master
+git checkout hg5585f-cu
+git rebase master
+git push --force-with-lease origin hg5585f-cu
+```
+
+因为本方案只新增文件，且配置在构建时由上游 `configs/an7581.config` 与
+`configs/release.config` 实时生成，rebase 冲突极少，上游配置更新也会自动生效。
+
+## 构建时做了什么
+
+1. 删除 `package/honk`、`package/luci-app-honk`、`package/luci-lib-daeuniverse`、
+   `package/lucky`、`package/luci-app-lucky`。
+2. 删除 overlay 中 Honk / Sing-Box 脚本（`sb`、`sb-bonk`、`sb-honk`、
+   `honk-ppe-gate.sh`）、AWAvenue 规则与脚本（`awavenue-*`、`/usr/share/awavenue`）、
+   Tailscale 自定义 init 脚本。
+3. 删除 firewall4 的 `002-firewall4-add-honk-ppe-offload-gate.patch`
+   （其余 001/003/004/005/006/007 补丁已实测可正常依次应用）。
+4. 清理 `99-custom-settings`、`sysupgrade.conf`、`ponwrt-net-tuning.sh` 等
+   脚本中的 Honk / Lucky / AWAvenue / Tailscale 配置与引用。
+5. 默认 LAN 地址设为 `192.168.0.1/24`（与 `config_generate` 生成的
+   `192.168.1.1/24` 格式一致；仅当仍为出厂默认 `192.168.1.1` 时生效）。
+6. 由上游配置生成 `.build/hg5585f-cu.config` 与 `.build/release.config`：
+   - 设备只保留 `fiberhome_hg5585f-cu`；
+   - 关闭 Honk 专用内核 BTF/eBPF/KPROBES 选项与代理专用 kmod；
+   - 移除 Honk / Lucky / AWAvenue / Tailscale 相关软件包。
+
+## 使用
+
+推送到 `hg5585f-cu` 分支且命中 `variants/hg5585f-cu/**` 时会自动触发；
+也可在 Actions 页面手动运行 **Build PonWrt (FiberHome HG5585F-CU Clean)**，
+注意手动运行时选择 `hg5585f-cu` 分支。
+
+产物在 Actions Artifacts `PonWrt-HG5585F-CU-clean-firmware` 中（含
+sysupgrade/recovery itb、manifest、sha256），并发布到 GitHub Releases，
+标签形如 `hg5585f-cu-v2027.01.01-1200`。
+
+本地预演清理可执行：
+
+```bash
+bash variants/hg5585f-cu/apply.sh
+```
+
+## 移除项清单
+
+| 类别 | 移除内容 |
+| --- | --- |
+| Honk eBPF 透明代理 | `honk`、`luci-app-honk`、`luci-lib-daeuniverse`、`v2ray-geoip`、`v2ray-geosite`、`honk-ppe-gate.sh`、`sb/sb-bonk/sb-honk`、firewall4 honk 门控补丁、`kmod-nft-tproxy`、`kmod-nft-socket`、`kmod-tun`、`kmod-inet-diag`、`kmod-veth`、`kmod-dummy`、`kmod-sched-bpf`、`bpftool-minimal`、NFQUEUE 相关 kmod、内核 BTF/eBPF/KPROBES 选项 |
+| Lucky | `lucky`、`luci-app-lucky` |
+| AWAvenue | `awavenue-ads.sh`、`awavenue-whitelist.txt`、`/usr/share/awavenue/` 规则、`99-custom-settings` 中的应用与 cron 任务 |
+| Tailscale | `tailscale`、`luci-app-tailscale-community`、i18n 包、自定义 `/etc/init.d/tailscale`、默认关闭逻辑与调优脚本中的 tailscale0/cgroup 引用 |
+
+> 说明：`kmod-wireguard`、`kmod-tcp-bbr`、`kmod-sched-cake/ets`、`tc-tiny`、`ip-full`、
+> `curl`、`ca-bundle` 等通用网络/调优依赖保留。`fiberhome_hg5585f-cu-usb-sfp`
+> 硬件改版机型未包含。
