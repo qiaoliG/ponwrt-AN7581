@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# PonWrt HG5585F-CU (联通版) Clean Variant - build workspace preparation
+#
+# Run this from anywhere inside a fresh ponwrt-AN7581 checkout BEFORE compiling:
+#   bash variants/hg5585f-cu/apply.sh
+#
+# What it does (only inside the current build workspace, never commits):
+#   1. Removes Honk eBPF / Lucky / AWAvenue / Tailscale packages & overlay files.
+#   2. Drops the firewall4 honk-ppe-offload-gate patch (other patches stay).
+#   3. Cleans uci-defaults / sysupgrade.conf / tuning scripts of references to
+#      those removed stacks, and sets the default LAN IP to 192.168.0.1.
+#   4. Removes Honk-only kernel modules and eBPF/BTF options from the configs.
+# ==============================================================================
+set -euo pipefail
+
+POSIX_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$POSIX_ROOT"
+PY_ROOT="$POSIX_ROOT"
+if command -v cygpath >/dev/null 2>&1; then
+    PY_ROOT="$(cygpath -w "$POSIX_ROOT")"
+fi
+
+echo "=== [HG5585F-CU clean] Removing packages and overlay files ==="
+
+# 1. Local packages (Honk eBPF transparent proxy / Lucky / shared daeuniverse lib)
+rm -rf package/honk \
+       package/luci-app-honk \
+       package/luci-lib-daeuniverse \
+       package/lucky \
+       package/luci-app-lucky
+
+# 2. Overlay files: Honk / Sing-Box helper scripts, AWAvenue rules, Tailscale init
+rm -f files/usr/bin/sb \
+      files/usr/bin/sb-bonk \
+      files/usr/bin/sb-honk \
+      files/usr/libexec/honk-ppe-gate.sh \
+      files/usr/libexec/awavenue-ads.sh \
+      files/etc/awavenue-whitelist.txt \
+      files/etc/init.d/tailscale
+rm -rf files/usr/share/awavenue
+
+# 3. firewall4: drop the honk PPE offload gate patch (004/007 still apply cleanly)
+rm -f package/network/config/firewall4/patches/002-firewall4-add-honk-ppe-offload-gate.patch
+
+echo "=== [HG5585F-CU clean] Patching shared config/scripts in workspace ==="
+
+python3 - "$PY_ROOT" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+
+def read(rel):
+    return (root / rel).read_text(encoding="utf-8", newline="")
+
+def write(rel, txt):
+    (root / rel).write_text(txt, encoding="utf-8", newline="")
+
+def sub(rel, old, new):
+    """Replace exactly one occurrence; idempotent on re-run; fail otherwise."""
+    p = root / rel
+    t = p.read_text(encoding="utf-8", newline="")
+    n = t.count(old)
+    if n == 1:
+        p.write_text(t.replace(old, new, 1), encoding="utf-8", newline="")
+    elif n == 0:
+        if new == "" or new in t:
+            return
+        raise SystemExit(f"[ERROR] anchor missing in {rel}: {old[:90]!r}")
+    else:
+        raise SystemExit(f"[ERROR] anchor count={n} in {rel}: {old[:90]!r}")
+
+def resub(rel, pattern, new, flags=re.S):
+    p = root / rel
+    t = p.read_text(encoding="utf-8", newline="")
+    t2, n = re.subn(pattern, new, t, count=1, flags=flags)
+    if n == 1:
+        p.write_text(t2, encoding="utf-8", newline="")
+    elif not re.search(pattern, t, flags=flags):
+        # already removed -> ok only if a marker of the replacement exists (caller ensures)
+        pass
+    else:
+        raise SystemExit(f"[ERROR] regex failed in {rel}: {pattern[:80]!r}")
+
+# ---------------------------------------------------------------------------
+# files/etc/uci-defaults/99-custom-settings
+# ---------------------------------------------------------------------------
+f = "files/etc/uci-defaults/99-custom-settings"
+
+# 0. Default LAN IP -> 192.168.0.1 (only when still stock 192.168.1.1)
+if "# 0. 默认 LAN 地址设为 192.168.0.1" not in (root / f).read_text(encoding="utf-8", newline=""):
+    sub(f,
+        "#!/bin/sh\n\n# 1. 基础网络调优",
+        "#!/bin/sh\n\n"
+        "# 0. 默认 LAN 地址设为 192.168.0.1（仅当仍为出厂默认 192.168.1.1 时生效，保留升级用户自定义）\n"
+        "CUR_LAN_IP=\"$(uci -q get network.lan.ipaddr | cut -d/ -f1)\"\n"
+        "if [ -z \"$CUR_LAN_IP\" ] || [ \"$CUR_LAN_IP\" = \"192.168.1.1\" ]; then\n"
+        "    uci -q set network.lan.ipaddr='192.168.0.1/24'\n"
+        "    uci -q delete network.lan.netmask 2>/dev/null || true\n"
+        "    uci -q commit network\n"
+        "fi\n\n"
+        "# 1. 基础网络调优")
+
+# 1.1 firewall defaults: remove honk_ppe_gate include
+sub(f,
+    "# 1.1 默认全开启 Firewall4 硬件流卸载、关闭 FullCone 与原生 mtu_fix，并接入 Honk/PPE 精确门控",
+    "# 1.1 默认全开启 Firewall4 硬件流卸载、关闭 FullCone 与原生 mtu_fix")
+
+sub(f,
+    "set firewall.@defaults[0].fullcone='0'\n"
+    "set firewall.honk_ppe_gate=include\n"
+    "set firewall.honk_ppe_gate.type='script'\n"
+    "set firewall.honk_ppe_gate.path='/usr/libexec/honk-ppe-gate.sh'\n"
+    "set firewall.honk_ppe_gate.fw4_compatible='1'\n"
+    "set firewall.honk_ppe_gate.enabled='1'\n"
+    "commit firewall",
+    "set firewall.@defaults[0].fullcone='0'\n"
+    "commit firewall")
+
+if "delete firewall.honk_ppe_gate" not in (root / f).read_text(encoding="utf-8", newline=""):
+    sub(f,
+        "uci -q delete firewall.proxy_wan 2>/dev/null || true\n",
+        "uci -q delete firewall.proxy_wan 2>/dev/null || true\n"
+        "uci -q delete firewall.honk_ppe_gate 2>/dev/null || true\n")
+
+# 3. Tailscale default-off block -> removed entirely
+sub(f,
+    "# 3. Tailscale 默认关闭且不开机自启（保留完整核心与 LuCI 入口，已登录配置的升级设备保持原状；抑制 stderr 刷屏）\n"
+    "if [ -f /etc/config/tailscale ]; then\n"
+    "    uci -q set tailscale.settings.log_stderr='0'\n"
+    "    if [ ! -s /etc/tailscale/tailscaled.state ]; then\n"
+    "        uci -q set tailscale.settings.service_enabled='0'\n"
+    "    fi\n"
+    "    uci -q commit tailscale\n"
+    "fi\n"
+    "if [ -x /etc/init.d/tailscale ] && [ ! -s /etc/tailscale/tailscaled.state ]; then\n"
+    "    /etc/init.d/tailscale disable 2>/dev/null || true\n"
+    "    /etc/init.d/tailscale stop 2>/dev/null || true\n"
+    "fi\n\n",
+    "")
+
+# 4. honk config dir / chmod targets
+sub(f,
+    "# 4. 代理与网络配置目录预置、赋予统一调优与门控脚本权限并清理旧冲突脚本残留\n"
+    "mkdir -p /etc/honk\n",
+    "# 4. 网络配置目录预置、赋予统一调优脚本权限并清理旧冲突脚本残留\n")
+
+sub(f,
+    "/usr/libexec/ponwrt-net-tuning.sh /usr/libexec/honk-ppe-gate.sh /usr/libexec/awavenue-ads.sh /etc/hotplug.d/net/98-ponwrt-net",
+    "/usr/libexec/ponwrt-net-tuning.sh /etc/hotplug.d/net/98-ponwrt-net")
+
+# 9. sysupgrade keep list: drop honk / tailscale / awavenue entries
+sub(f,
+    "# 9. 烽火 (FiberHome) PON 认证与代理配置跨版本升级自动保护机制",
+    "# 9. 烽火 (FiberHome) PON 认证配置跨版本升级自动保护机制")
+
+sub(f,
+    'for path in "/usr/bin/honk" "/usr/bin/honk-core" "/etc/honk" "/etc/config/honk" "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" "/etc/tailscale" "/etc/nftables.d/30-sidestore.nft" "/etc/awavenue-whitelist.txt" "/etc/awavenue-ads.disabled" "/etc/dnsmasq.d/90-awavenue-ads.conf"; do',
+    'for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" "/etc/nftables.d/30-sidestore.nft"; do')
+
+# 15. Dropbear DirectInterface override (was only for Tailscale SSH) -> remove block
+sub(f,
+    "# 15. 移除 Dropbear 物理网口硬绑定 (-l br-lan)，允许经 Tailscale (tailscale0) 等受信任 VPN 接口直连 SSH（wan 与 iptv 仍由 fw4 默认拒绝）\n"
+    "if uci -q get dropbear.main.DirectInterface >/dev/null 2>&1; then\n"
+    "    uci -q delete dropbear.main.DirectInterface\n"
+    "    uci -q delete dropbear.main._direct\n"
+    "    uci -q commit dropbear\n"
+    "fi\n\n",
+    "")
+
+# 17. AWAvenue ad-rules block -> remove (from marker up to exit 0)
+p = root / f
+t = p.read_text(encoding="utf-8", newline="")
+if "# 17. 轻量 DNS 去广告" in t:
+    t2, n = re.subn(
+        r"\n# 17\. 轻量 DNS 去广告.*?\nfi\n(?=\nexit 0\n)",
+        "",
+        t,
+        count=1,
+        flags=re.S,
+    )
+    if n != 1:
+        raise SystemExit("[ERROR] failed to remove AWAvenue block")
+    p.write_text(t2, encoding="utf-8", newline="")
+
+# ---------------------------------------------------------------------------
+# files/etc/sysupgrade.conf
+# ---------------------------------------------------------------------------
+p = root / "files/etc/sysupgrade.conf"
+lines = p.read_text(encoding="utf-8", newline="").splitlines(keepends=True)
+drop = {
+    "/usr/bin/honk", "/usr/bin/honk-core", "/etc/honk", "/etc/config/honk",
+    "/etc/tailscale", "/etc/awavenue-whitelist.txt", "/etc/awavenue-ads.disabled",
+    "/etc/dnsmasq.d/90-awavenue-ads.conf",
+}
+new_lines = [ln for ln in lines if ln.strip() not in drop]
+if new_lines != lines:
+    p.write_text("".join(new_lines), encoding="utf-8", newline="")
+
+# ---------------------------------------------------------------------------
+# files/usr/libexec/ponwrt-net-tuning.sh
+# ---------------------------------------------------------------------------
+f = "files/usr/libexec/ponwrt-net-tuning.sh"
+sub(f,
+    "# PonWrt (Airoha AN7581) 单一网络调优配置源（对齐 Telegram 原版 + Honk/IPTV 兼容）",
+    "# PonWrt (Airoha AN7581) 单一网络调优配置源（对齐 Telegram 原版 + IPTV 兼容）")
+sub(f,
+    "        eth0|pon0|lan1|lan2|lan3|lan4|phy0-ap0|pppoe-wan|dae0|pon0.*|br-iptv|tailscale0|br-lan)",
+    "        eth0|pon0|lan1|lan2|lan3|lan4|phy0-ap0|pppoe-wan|pon0.*|br-iptv|br-lan)")
+sub(f,
+    "        tailscale0)\n"
+    "            ethtool -K tailscale0 rx-udp-gro-forwarding on rx-gro-list off 2>/dev/null || true\n"
+    "            ;;\n",
+    "")
+sub(f,
+    "（256MB->2MB, 512MB->4MB 保 IPTV & 防 Honk ZRAM 抖动, 1GB+->8MB）",
+    "（256MB->2MB, 512MB->4MB 保 IPTV & 防 ZRAM 抖动, 1GB+->8MB）")
+
+p = root / f
+t = p.read_text(encoding="utf-8", newline="")
+if "# 先确保 cgroup v2 memory 控制器" in t:
+    t2, n = re.subn(
+        r"\n# 先确保 cgroup v2 memory 控制器.*?(?=\nexit 0\b)",
+        "",
+        t,
+        count=1,
+        flags=re.S,
+    )
+    if n != 1:
+        raise SystemExit("[ERROR] failed to remove cgroup/tailscale/honk block")
+    p.write_text(t2, encoding="utf-8", newline="")
+
+# ---------------------------------------------------------------------------
+# hotplug / hwqos / rc.local cosmetic + tailscale references
+# ---------------------------------------------------------------------------
+sub("files/etc/hotplug.d/iface/98-ponwrt-tuning",
+    "    lan|wan|tailscale)", "    lan|wan)")
+sub("files/usr/libexec/airoha-hwqos.sh",
+    "不受 fw4 reload / honk-ppe-gate.sh 重写 offload_ft 影响",
+    "不受 fw4 reload 重写流表影响")
+sub("files/etc/rc.local",
+    "# 统一委托给单一幂等调优脚本（避免与 sysctl.d / hotplug / honk-ppe-gate 互踩）",
+    "# 统一委托给单一幂等调优脚本（避免与 sysctl.d / hotplug 互踩）")
+sub("files/etc/config/airoha_hwqos",
+    "# WRR 高权重（队列 5）：高交互管理/隧道端口（如 SSH / RDP / WireGuard / Tailscale）\n"
+    "\toption prio5_dport '22 3389 41641'",
+    "# WRR 高权重（队列 5）：高交互管理/隧道端口（如 SSH / RDP / WireGuard）\n"
+    "\toption prio5_dport '22 3389'")
+
+# ---------------------------------------------------------------------------
+# Generate variant configs from upstream configs at build time.
+# This keeps following upstream easier: upstream config changes are picked up
+# automatically and only our explicit removals/overrides are applied here.
+# ---------------------------------------------------------------------------
+outdir = root / "variants/hg5585f-cu/.build"
+outdir.mkdir(parents=True, exist_ok=True)
+
+REMOVED_PKGS = {
+    # Honk eBPF transparent proxy & its dedicated deps
+    "honk", "luci-app-honk", "luci-i18n-honk-zh-cn",
+    "luci-lib-daeuniverse", "luci-i18n-daeuniverse-zh-cn",
+    "v2ray-geoip", "v2ray-geosite",
+    "kmod-nft-tproxy", "kmod-nft-socket", "kmod-tun", "kmod-inet-diag",
+    "kmod-veth", "kmod-dummy", "kmod-sched-bpf", "bpftool-minimal",
+    "kmod-nfnetlink-queue", "kmod-nft-queue", "kmod-ipt-nfqueue",
+    # Lucky
+    "lucky", "luci-app-lucky", "luci-i18n-lucky-zh-cn",
+    # Tailscale
+    "tailscale", "luci-app-tailscale-community",
+    "luci-i18n-tailscale-community-zh-cn",
+}
+REMOVED_KERNEL_OPTS = {
+    "CONFIG_KERNEL_DEBUG_INFO", "CONFIG_KERNEL_DEBUG_INFO_BTF",
+    "CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES", "CONFIG_KERNEL_MODULE_ALLOW_BTF_MISMATCH",
+    "CONFIG_KERNEL_KPROBES", "CONFIG_KERNEL_BPF_EVENTS",
+}
+pkg_re = re.compile(r"^CONFIG_PACKAGE_(" + "|".join(re.escape(p) for p in sorted(REMOVED_PKGS, key=len, reverse=True)) + r")=(y|m)\s*$")
+kopt_re = re.compile(r"^(" + "|".join(re.escape(o) for o in sorted(REMOVED_KERNEL_OPTS)) + r")=y\s*$")
+
+def filter_removed(t):
+    out = []
+    for ln in t.splitlines(keepends=True):
+        s = ln.rstrip("\r\n")
+        if pkg_re.match(s):
+            out.append(f"# {s.split('=')[0]} is not set\n")
+            continue
+        m = kopt_re.match(s)
+        if m:
+            out.append(f"# {m.group(1)} is not set\n")
+            continue
+        out.append(ln)
+    return "".join(out)
+
+def cut_block(t, start, end):
+    i = t.find(start)
+    if i == -1:
+        return t
+    j = t.find(end, i)
+    if j == -1:
+        return t
+    j += len(end)
+    if j < len(t) and t[j] == "\n":
+        j += 1
+    return t[:i] + t[j:]
+
+# --- 1) device config from configs/an7581.config ---
+dev_src = (root / "configs/an7581.config").read_text(encoding="utf-8", newline="")
+out = []
+inserted = False
+for ln in dev_src.splitlines(keepends=True):
+    s = ln.strip()
+    if s.startswith("CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_") or \
+       s.startswith("CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7581_DEVICE_"):
+        continue
+    if re.match(r"^# CONFIG_TARGET_DEVICE_(PACKAGES_)?airoha_an7581_DEVICE_.* is not set$", s):
+        continue
+    out.append(ln)
+    if s == "CONFIG_TARGET_PER_DEVICE_ROOTFS=y":
+        out.append("CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-cu=y\n")
+        out.append('CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7581_DEVICE_fiberhome_hg5585f-cu=""\n')
+        inserted = True
+if not inserted:
+    raise SystemExit("[ERROR] CONFIG_TARGET_PER_DEVICE_ROOTFS=y not found in configs/an7581.config")
+dev_cfg = filter_removed("".join(out))
+(outdir / "hg5585f-cu.config").write_text(dev_cfg, encoding="utf-8", newline="")
+
+# --- 2) release config from configs/release.config ---
+rel_src = (root / "configs/release.config").read_text(encoding="utf-8", newline="")
+rel = rel_src
+rel = re.sub(
+    r"\A# =+\n.*?\n# =+\n",
+    "# ==============================================================================\n"
+    "# PonWrt HG5585F-CU (联通版) Clean Release Configuration (generated at build time)\n"
+    "# Derived from configs/release.config; Honk / Lucky / AWAvenue / Tailscale removed.\n"
+    "# ==============================================================================\n",
+    rel, count=1, flags=re.S)
+rel = cut_block(rel,
+    "# ---------------------------------------------------------\n# 1.1 Kernel eBPF CO-RE & BTF Type Information Support\n# ---------------------------------------------------------\n",
+    "CONFIG_KERNEL_BPF_EVENTS=y\n")
+rel = cut_block(rel,
+    "# ---------------------------------------------------------\n# 5. Transparent Proxy Gateway (Honk eBPF)\n# ---------------------------------------------------------\n",
+    "# CONFIG_PACKAGE_momo is not set\n")
+rel = cut_block(rel,
+    "# Tailscale Secure Mesh VPN (built-in, disabled on boot by default via 99-custom-settings)\n",
+    "CONFIG_PACKAGE_luci-i18n-tailscale-community-zh-cn=y\n")
+rel = cut_block(rel,
+    "# NFQUEUE Transparent Redirection\n",
+    "CONFIG_PACKAGE_kmod-ipt-nfqueue=y\n")
+rel = filter_removed(rel)
+(outdir / "release.config").write_text(rel, encoding="utf-8", newline="")
+
+print("[OK] workspace patched for HG5585F-CU clean variant")
+print(f"     generated {outdir.relative_to(root)}/hg5585f-cu.config ({len(dev_cfg.splitlines())} lines)")
+print(f"     generated {outdir.relative_to(root)}/release.config ({len(rel.splitlines())} lines)")
+PY
+
+echo "=== [HG5585F-CU clean] Done ==="
