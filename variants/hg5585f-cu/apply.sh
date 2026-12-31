@@ -77,8 +77,13 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 
+def read_text(p):
+    """Read text keeping line endings untouched (Path.read_text newline= needs py3.13)."""
+    with open(p, "r", encoding="utf-8", newline="") as fh:
+        return fh.read()
+
 def read(rel):
-    return (root / rel).read_text(encoding="utf-8", newline="")
+    return read_text(root / rel)
 
 def write(rel, txt):
     (root / rel).write_text(txt, encoding="utf-8", newline="")
@@ -86,7 +91,7 @@ def write(rel, txt):
 def sub(rel, old, new):
     """Replace exactly one occurrence; idempotent on re-run; fail otherwise."""
     p = root / rel
-    t = p.read_text(encoding="utf-8", newline="")
+    t = read_text(p)
     n = t.count(old)
     if n == 1:
         p.write_text(t.replace(old, new, 1), encoding="utf-8", newline="")
@@ -99,7 +104,7 @@ def sub(rel, old, new):
 
 def resub(rel, pattern, new, flags=re.S):
     p = root / rel
-    t = p.read_text(encoding="utf-8", newline="")
+    t = read_text(p)
     t2, n = re.subn(pattern, new, t, count=1, flags=flags)
     if n == 1:
         p.write_text(t2, encoding="utf-8", newline="")
@@ -115,7 +120,7 @@ def resub(rel, pattern, new, flags=re.S):
 f = "files/etc/uci-defaults/99-custom-settings"
 
 # 0. Default LAN IP -> 192.168.0.1 (only when still stock 192.168.1.1)
-if "# 0. 默认 LAN 地址设为 192.168.0.1" not in (root / f).read_text(encoding="utf-8", newline=""):
+if "# 0. 默认 LAN 地址设为 192.168.0.1" not in read_text(root / f):
     sub(f,
         "#!/bin/sh\n\n# 1. 基础网络调优",
         "#!/bin/sh\n\n"
@@ -144,7 +149,7 @@ sub(f,
     "set firewall.@defaults[0].fullcone='0'\n"
     "commit firewall")
 
-if "delete firewall.honk_ppe_gate" not in (root / f).read_text(encoding="utf-8", newline=""):
+if "delete firewall.honk_ppe_gate" not in read_text(root / f):
     sub(f,
         "uci -q delete firewall.proxy_wan 2>/dev/null || true\n",
         "uci -q delete firewall.proxy_wan 2>/dev/null || true\n"
@@ -197,7 +202,7 @@ sub(f,
 
 # 17. AWAvenue ad-rules block -> remove (from marker up to exit 0)
 p = root / f
-t = p.read_text(encoding="utf-8", newline="")
+t = read_text(p)
 if "# 17. 轻量 DNS 去广告" in t:
     t2, n = re.subn(
         r"\n# 17\. 轻量 DNS 去广告.*?\nfi\n(?=\nexit 0\n)",
@@ -214,7 +219,7 @@ if "# 17. 轻量 DNS 去广告" in t:
 # files/etc/sysupgrade.conf
 # ---------------------------------------------------------------------------
 p = root / "files/etc/sysupgrade.conf"
-lines = p.read_text(encoding="utf-8", newline="").splitlines(keepends=True)
+lines = read_text(p).splitlines(keepends=True)
 drop = {
     "/usr/bin/honk", "/usr/bin/honk-core", "/etc/honk", "/etc/config/honk",
     "/etc/tailscale", "/etc/awavenue-whitelist.txt", "/etc/awavenue-ads.disabled",
@@ -244,7 +249,7 @@ sub(f,
     "（256MB->2MB, 512MB->4MB 保 IPTV & 防 ZRAM 抖动, 1GB+->8MB）")
 
 p = root / f
-t = p.read_text(encoding="utf-8", newline="")
+t = read_text(p)
 if "# 先确保 cgroup v2 memory 控制器" in t:
     t2, n = re.subn(
         r"\n# 先确保 cgroup v2 memory 控制器.*?(?=\nexit 0\b)",
@@ -331,7 +336,7 @@ def cut_block(t, start, end):
     return t[:i] + t[j:]
 
 # --- 1) device config from configs/an7581.config ---
-dev_src = (root / "configs/an7581.config").read_text(encoding="utf-8", newline="")
+dev_src = read_text(root / "configs/an7581.config")
 out = []
 inserted = False
 for ln in dev_src.splitlines(keepends=True):
@@ -352,7 +357,7 @@ dev_cfg = filter_removed("".join(out))
 (outdir / "hg5585f-cu.config").write_text(dev_cfg, encoding="utf-8", newline="")
 
 # --- 2) release config from configs/release.config ---
-rel_src = (root / "configs/release.config").read_text(encoding="utf-8", newline="")
+rel_src = read_text(root / "configs/release.config")
 rel = rel_src
 rel = re.sub(
     r"\A# =+\n.*?\n# =+\n",
@@ -401,7 +406,7 @@ rel = filter_removed(rel)
 # `feeds install -a`, so only the tty228 clone in package/ is built.
 # ---------------------------------------------------------------------------
 csh = "scripts/customize.sh"
-t = (root / csh).read_text(encoding="utf-8", newline="")
+t = read_text(root / csh)
 MARK = "# [HG5585F-CU] drop older luci feed copy of luci-app-wechatpush"
 if MARK not in t:
     t = t.rstrip("\n") + "\n\n" + (
