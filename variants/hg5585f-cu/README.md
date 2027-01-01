@@ -47,15 +47,23 @@ git push --force-with-lease origin hg5585f-cu
    `customize.sh` 末尾删除 `feeds install -a` 产生的旧版 feed 副本
    （luci feed 里是 3.6.12，缺少 2026-10 的 fw4/黑名单转发修复）。
 9. 补丁 `include/image.mk`：`TARGET_PER_DEVICE_ROOTFS=y` 时设备专属包只装在
-   per-device rootfs 里，而上游 `Image/Manifest` 从 `TARGET_DIR_ORIG` 取清单，
-   会漏掉 `airoha-en7581-mt7916-npu-firmware`、`block-mount`、`fitblk`、
-   `fit-check-sign`、`kmod-airoha-paged-bosa` 5 个包（342 vs 347）。现改为
-   存在唯一 per-device rootfs 时直接从它生成 manifest，清单与固件一致。
-10. 补丁 `package/base-files/files/lib/functions.sh` 的 `default_postinst`：
-   构建期不再为 `ttyd`、`packet_steering`、`airoha-irq-affinity`、
-   `ponwrt-net-tune` 创建 `/etc/rc.d/S*` 启动链接（仍保留脚本，可按需手动
-   `/etc/init.d/<name> start` / `enable`），避免首启阶段被 procd 排进启动队列。
-   `99-custom-settings` 里的对应 `disable` 语句保留，作为升级场景的兜底。
+   per-device rootfs（`$(KDIR)/target-dir-*`）里，而上游 `Image/Manifest` 从
+   `TARGET_DIR_ORIG` 取清单，会漏掉 `airoha-en7581-mt7916-npu-firmware`、
+   `block-mount`、`fitblk`、`fit-check-sign`、`kmod-airoha-paged-bosa`
+   5 个包（342 vs 347）。现改为存在唯一 per-device rootfs 时直接从它生成
+   manifest；同时把 `install:` 里的 `$(call Image/Manifest)` 转义为
+   `$$(call Image/Manifest)`，否则 `BuildImage` 在解析期就展开该调用，
+   `$(wildcard $(KDIR)/target-dir-*)` 那时还找不到目录，会静默回退到
+   `TARGET_DIR_ORIG`。
+10. 补丁 `include/image.mk` 的 `prepare_rootfs` 调用：镜像里 `/etc/rc.d/S*`
+    链接真正的来源是 `include/rootfs.mk` 的 `prepare_rootfs`，它会为所有
+    `#!/bin/sh /etc/rc.common` 脚本执行 `enable`（只有第 3 个参数列出的名字才
+    `disable`）。现把 `ttyd`、`packet_steering`、`airoha-irq-affinity`、
+    `ponwrt-net-tune` 作为第 3 个参数传入，镜像内不再有这四个服务的启动链接
+    （脚本仍保留，可按需手动 `/etc/init.d/<name> start` / `enable`）。
+    另外在 `package/base-files/files/lib/functions.sh` 的 `default_postinst`
+    里也跳过这四个服务的构建期 `enable`（双保险，安装阶段就不会生成链接）。
+    `99-custom-settings` 里的对应 `disable` 语句保留，作为升级场景的兜底。
 
 ## 额外插件
 

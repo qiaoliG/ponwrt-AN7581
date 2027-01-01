@@ -443,11 +443,28 @@ if MARK not in t:
     t = t.replace(old2, "\t\t$(call opkg,$(HG5585F_CU_MANIFEST_ROOT)) list-installed > \\\n", 1)
     (root / im).write_text(t, encoding="utf-8", newline="")
 
+# BuildImage is evaluated at parse time, so `$(call Image/Manifest)` in its
+# install recipe is expanded before any per-device rootfs exists and the
+# $(wildcard ...) above would always come up empty.  Escape it so make expands
+# the manifest command when the `install` target actually runs.
+sub(im,
+    "\t$(call Image/Manifest)\n",
+    "\t$$(call Image/Manifest)\n")
+
+# include/rootfs.mk:prepare_rootfs enables every /etc/init.d/* script whose
+# third argument does not list it, so this is where the image's /etc/rc.d
+# links really come from (not default_postinst).  Pass the services that
+# 99-custom-settings disables on first boot so they are never enabled.
+sub(im,
+    "$(call prepare_rootfs,$(mkfs_cur_target_dir),$(TOPDIR)/files)\n",
+    "$(call prepare_rootfs,$(mkfs_cur_target_dir),$(TOPDIR)/files,"
+    "ttyd packet_steering airoha-irq-affinity ponwrt-net-tune)\n")
+
 # ---------------------------------------------------------------------------
 # package/base-files/files/lib/functions.sh: default_postinst enables every
-# init script at image build time.  Keep the services that 99-custom-settings
-# disables on first boot out of /etc/rc.d from the start, so they never run
-# (or get queued) during the first boot.
+# init script at package install time as well.  Skip the services that
+# 99-custom-settings disables on first boot here too (belt and braces with the
+# prepare_rootfs patch above), so no /etc/rc.d link is ever created for them.
 # ---------------------------------------------------------------------------
 fb = "package/base-files/files/lib/functions.sh"
 t = read_text(root / fb)
@@ -501,4 +518,4 @@ fi
 cat "$PY_LOG"
 rm -f "$PY_LOG"
 
-echo "=== [HG5585F-CU clean] Done ==="
+echo "=== [HG5585F-CU clean] Done ===
