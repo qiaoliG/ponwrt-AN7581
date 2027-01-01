@@ -11,7 +11,11 @@
 #   3. Cleans uci-defaults / sysupgrade.conf / tuning scripts of references to
 #      those removed stacks, and sets the default LAN IP to 192.168.0.1.
 #   4. Removes Honk-only kernel modules and eBPF/BTF options from the configs.
-#   5. Adds dnsproxy + luci-app-wechatpush (tty228 master) to the variant config.
+#   5. Adds dnsproxy + luci-app-wechatpush (tty228 master) + cpufreq to the config.
+#   6. Patches include/image.mk so the image manifest is generated from the
+#      per-device rootfs (includes device-only packages missing upstream).
+#   7. Patches base-files default_postinst so ttyd / packet_steering /
+#      airoha-irq-affinity / ponwrt-net-tune are not enabled in the image.
 # ==============================================================================
 set -euo pipefail
 
@@ -392,6 +396,10 @@ EXTRA = (
     "# WeChat / Telegram / Mail push notifications (tty228/luci-app-wechatpush master)\n"
     "CONFIG_PACKAGE_luci-app-wechatpush=y\n"
     "CONFIG_PACKAGE_luci-i18n-wechatpush-zh-cn=y\n"
+    "# CPU frequency scaling tool (package/emortal/cpufreq): makes the ondemand\n"
+    "# 500MHz-1.2GHz defaults in 99-custom-settings / 10-cpufreq take effect and\n"
+    "# keeps /etc/config/cpufreq available to luci-app-airoha-npu.\n"
+    "CONFIG_PACKAGE_cpufreq=y\n"
     "# Inherited from upstream configs, listed here for clarity:\n"
     "#   ddns-scripts + ddns-scripts-cloudflare + luci-app-ddns + luci-i18n-ddns-zh-cn (release.config)\n"
     "#   luci-theme-bootstrap (configs/an7581.config)\n"
@@ -400,6 +408,70 @@ rel = rel.rstrip("\n") + "\n" + EXTRA
 
 rel = filter_removed(rel)
 (outdir / "release.config").write_text(rel, encoding="utf-8", newline="")
+
+# ---------------------------------------------------------------------------
+# include/image.mk: with TARGET_PER_DEVICE_ROOTFS, device-only packages are
+# installed into the per-device rootfs, not TARGET_DIR_ORIG.  Upstream
+# Image/Manifest reads TARGET_DIR_ORIG and therefore misses them (on
+# HG5585F-CU: airoha-en7581-mt7916-npu-firmware, block-mount, fitblk,
+# fit-check-sign, kmod-airoha-paged-bosa -> 342 instead of 347).  When exactly
+# one per-device rootfs exists, generate the manifest from it instead.
+# ---------------------------------------------------------------------------
+im = "include/image.mk"
+t = read_text(root / im)
+MARK = "# [HG5585F-CU] manifest root"
+if MARK not in t:
+    old = (
+        "define Image/Manifest\n"
+        "\t$(if $(CONFIG_USE_APK), \\\n"
+        "\t\t$(call apk,$(TARGET_DIR_ORIG)) list --quiet --manifest --no-network \\\n"
+    )
+    new = (
+        MARK + "\n"
+        "HG5585F_CU_MANIFEST_ROOT = $(if $(filter 1,$(words $(wildcard $(KDIR)/target-dir-*/etc/openwrt_release))),"
+        "$(patsubst %/,%,$(dir $(wildcard $(KDIR)/target-dir-*/etc/openwrt_release))),$(TARGET_DIR_ORIG))\n"
+        "define Image/Manifest\n"
+        "\t$(if $(CONFIG_USE_APK), \\\n"
+        "\t\t$(call apk,$(HG5585F_CU_MANIFEST_ROOT)) list --quiet --manifest --no-network \\\n"
+    )
+    if old not in t:
+        raise SystemExit("[ERROR] Image/Manifest anchor missing in include/image.mk")
+    t = t.replace(old, new, 1)
+    old2 = "\t\t$(call opkg,$(TARGET_DIR_ORIG)) list-installed > \\\n"
+    if old2 not in t:
+        raise SystemExit("[ERROR] Image/Manifest opkg anchor missing in include/image.mk")
+    t = t.replace(old2, "\t\t$(call opkg,$(HG5585F_CU_MANIFEST_ROOT)) list-installed > \\\n", 1)
+    (root / im).write_text(t, encoding="utf-8", newline="")
+
+# ---------------------------------------------------------------------------
+# package/base-files/files/lib/functions.sh: default_postinst enables every
+# init script at image build time.  Keep the services that 99-custom-settings
+# disables on first boot out of /etc/rc.d from the start, so they never run
+# (or get queued) during the first boot.
+# ---------------------------------------------------------------------------
+fb = "package/base-files/files/lib/functions.sh"
+t = read_text(root / fb)
+MARK = "# [HG5585F-CU] keep services disabled in image"
+if MARK not in t:
+    old = (
+        "\tfor i in $(grep -s \"^/etc/init.d/\" \"$filelist\"); do\n"
+        "\t\tif [ -n \"$root\" ]; then\n"
+        "\t\t\t${shell:-/bin/sh} \"$root/etc/rc.common\" \"$root$i\" enable\n"
+    )
+    new = (
+        "\tfor i in $(grep -s \"^/etc/init.d/\" \"$filelist\"); do\n"
+        "\t\tif [ -n \"$root\" ]; then\n"
+        "\t\t\t" + MARK + "\n"
+        "\t\t\tcase \"$i\" in\n"
+        "\t\t\t\t/etc/init.d/ttyd|/etc/init.d/packet_steering|/etc/init.d/airoha-irq-affinity|/etc/init.d/ponwrt-net-tune)\n"
+        "\t\t\t\t\tcontinue ;;\n"
+        "\t\t\tesac\n"
+        "\t\t\t${shell:-/bin/sh} \"$root/etc/rc.common\" \"$root$i\" enable\n"
+    )
+    if old not in t:
+        raise SystemExit("[ERROR] default_postinst anchor missing in functions.sh")
+    t = t.replace(old, new, 1)
+    (root / fb).write_text(t, encoding="utf-8", newline="")
 
 # ---------------------------------------------------------------------------
 # scripts/customize.sh: drop the luci feed copy of luci-app-wechatpush after

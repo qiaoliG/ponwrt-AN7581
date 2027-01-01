@@ -3,8 +3,8 @@
 本目录配合 `.github/workflows/build-hg5585f-cu.yml` 使用，位于独立分支
 `hg5585f-cu`；`master` 保持与上游一致，不做任何自定义提交。
 
-构建时由 `apply.sh` 在当前工作区内完成清理与配置生成，不会改动仓库中的
-`configs/`、`files/`、`package/` 原文件。
+构建时由 `apply.sh` 在当前工作区内完成清理、配置生成与少量构建脚本补丁，
+所有修改都只发生在 CI 的临时工作区，不会提交回仓库。
 
 ## 分支与跟随上游
 
@@ -46,6 +46,16 @@ git push --force-with-lease origin hg5585f-cu
 8. 克隆 `tty228/luci-app-wechatpush` 最新 `master` 到 `package/`，并在
    `customize.sh` 末尾删除 `feeds install -a` 产生的旧版 feed 副本
    （luci feed 里是 3.6.12，缺少 2026-10 的 fw4/黑名单转发修复）。
+9. 补丁 `include/image.mk`：`TARGET_PER_DEVICE_ROOTFS=y` 时设备专属包只装在
+   per-device rootfs 里，而上游 `Image/Manifest` 从 `TARGET_DIR_ORIG` 取清单，
+   会漏掉 `airoha-en7581-mt7916-npu-firmware`、`block-mount`、`fitblk`、
+   `fit-check-sign`、`kmod-airoha-paged-bosa` 5 个包（342 vs 347）。现改为
+   存在唯一 per-device rootfs 时直接从它生成 manifest，清单与固件一致。
+10. 补丁 `package/base-files/files/lib/functions.sh` 的 `default_postinst`：
+   构建期不再为 `ttyd`、`packet_steering`、`airoha-irq-affinity`、
+   `ponwrt-net-tune` 创建 `/etc/rc.d/S*` 启动链接（仍保留脚本，可按需手动
+   `/etc/init.d/<name> start` / `enable`），避免首启阶段被 procd 排进启动队列。
+   `99-custom-settings` 里的对应 `disable` 语句保留，作为升级场景的兜底。
 
 ## 额外插件
 
@@ -53,6 +63,7 @@ git push --force-with-lease origin hg5585f-cu
 | --- | --- | --- |
 | AdGuard dnsproxy | `CONFIG_PACKAGE_dnsproxy=y` | immortalwrt/packages `net/dnsproxy`（仅命令行 + procd init + `/etc/config/dnsproxy`，默认未启用；feeds 内无官方 LuCI 页面） |
 | wechatpush | `CONFIG_PACKAGE_luci-app-wechatpush=y` + `luci-i18n-wechatpush-zh-cn` | 直接克隆 `https://github.com/tty228/luci-app-wechatpush` master（当前 3.6.13），自动带上 `iputils-arping`、`curl`、`jq`、`bash`、`luci-lua-runtime` 依赖；流量统计/硬盘/宿主机检测子选项保持默认关闭 |
+| CPU 调频 cpufreq | `CONFIG_PACKAGE_cpufreq=y` | 上游仓库自带 `package/emortal/cpufreq` 但 `configs/an7581.config` 默认未启用；内核 `an7581/config-6.18` 已内置 `ARM_AIROHA_SOC_CPUFREQ` 与 `CPU_FREQ_DEFAULT_GOV_ONDEMAND`。启用后 `10-cpufreq` 与 `99-custom-settings` 第 10 段生效（ondemand 500MHz–1.2GHz），`luci-app-airoha-npu` 的 CPU 频率页面保存到 `/etc/config/cpufreq` 也能开机重放 |
 | DDNS + Cloudflare | `ddns-scripts`、`ddns-scripts-cloudflare`、`luci-app-ddns`、`luci-i18n-ddns-zh-cn` | 上游 `configs/release.config` 已自带（`ddns-scripts-services` 由依赖自动选中） |
 | Bootstrap 主题 | `luci-theme-bootstrap` | 上游 `configs/an7581.config` 已为 `=y`，无需额外改动；固件默认主题仍是 Maofan（`luci.main.mediaurlbase`） |
 
