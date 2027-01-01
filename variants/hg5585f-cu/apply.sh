@@ -518,4 +518,4 @@ fi
 cat "$PY_LOG"
 rm -f "$PY_LOG"
 
-echo "=== [HG5585F-CU clean] Done ===
+echo "=== [HG5585F-CU clean] Done ==="
