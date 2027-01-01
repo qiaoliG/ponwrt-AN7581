@@ -416,6 +416,13 @@ rel = filter_removed(rel)
 # HG5585F-CU: airoha-en7581-mt7916-npu-firmware, block-mount, fitblk,
 # fit-check-sign, kmod-airoha-paged-bosa -> 342 instead of 347).  When exactly
 # one per-device rootfs exists, generate the manifest from it instead.
+#
+# Image/Manifest is expanded while BuildImage is evaluated at parse time, i.e.
+# before any target-dir-* exists.  So the root is referenced as
+# $$(HG5585F_CU_MANIFEST_ROOT): the `$$` survives the parse-time expansion and
+# the recipe resolves the wildcard when the `install` target actually runs.
+# (Do NOT defer the whole $(call Image/Manifest): the macro body contains
+# ifneq/endif lines that only make can process during eval, not the shell.)
 # ---------------------------------------------------------------------------
 im = "include/image.mk"
 t = read_text(root / im)
@@ -432,7 +439,7 @@ if MARK not in t:
         "$(patsubst %/,%,$(dir $(wildcard $(KDIR)/target-dir-*/etc/openwrt_release))),$(TARGET_DIR_ORIG))\n"
         "define Image/Manifest\n"
         "\t$(if $(CONFIG_USE_APK), \\\n"
-        "\t\t$(call apk,$(HG5585F_CU_MANIFEST_ROOT)) list --quiet --manifest --no-network \\\n"
+        "\t\t$(call apk,$$(HG5585F_CU_MANIFEST_ROOT)) list --quiet --manifest --no-network \\\n"
     )
     if old not in t:
         raise SystemExit("[ERROR] Image/Manifest anchor missing in include/image.mk")
@@ -440,16 +447,8 @@ if MARK not in t:
     old2 = "\t\t$(call opkg,$(TARGET_DIR_ORIG)) list-installed > \\\n"
     if old2 not in t:
         raise SystemExit("[ERROR] Image/Manifest opkg anchor missing in include/image.mk")
-    t = t.replace(old2, "\t\t$(call opkg,$(HG5585F_CU_MANIFEST_ROOT)) list-installed > \\\n", 1)
+    t = t.replace(old2, "\t\t$(call opkg,$$(HG5585F_CU_MANIFEST_ROOT)) list-installed > \\\n", 1)
     (root / im).write_text(t, encoding="utf-8", newline="")
-
-# BuildImage is evaluated at parse time, so `$(call Image/Manifest)` in its
-# install recipe is expanded before any per-device rootfs exists and the
-# $(wildcard ...) above would always come up empty.  Escape it so make expands
-# the manifest command when the `install` target actually runs.
-sub(im,
-    "\t$(call Image/Manifest)\n",
-    "\t$$(call Image/Manifest)\n")
 
 # include/rootfs.mk:prepare_rootfs enables every /etc/init.d/* script whose
 # third argument does not list it, so this is where the image's /etc/rc.d

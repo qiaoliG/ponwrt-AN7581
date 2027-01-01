@@ -51,10 +51,14 @@ git push --force-with-lease origin hg5585f-cu
    `TARGET_DIR_ORIG` 取清单，会漏掉 `airoha-en7581-mt7916-npu-firmware`、
    `block-mount`、`fitblk`、`fit-check-sign`、`kmod-airoha-paged-bosa`
    5 个包（342 vs 347）。现改为存在唯一 per-device rootfs 时直接从它生成
-   manifest；同时把 `install:` 里的 `$(call Image/Manifest)` 转义为
-   `$$(call Image/Manifest)`，否则 `BuildImage` 在解析期就展开该调用，
-   `$(wildcard $(KDIR)/target-dir-*)` 那时还找不到目录，会静默回退到
-   `TARGET_DIR_ORIG`。
+   manifest：新增递归变量 `HG5585F_CU_MANIFEST_ROOT`（用 `$(wildcard
+   $(KDIR)/target-dir-*/etc/openwrt_release)` 探测，找不到或不唯一则回退
+   `TARGET_DIR_ORIG`），并在 `Image/Manifest` 里以 `$$(HG5585F_CU_MANIFEST_ROOT)`
+   引用。`BuildImage` 在解析期就会展开 `$(call Image/Manifest)`，那时
+   target-dir 还不存在；`$$` 让这个引用保留到 `install` 目标真正执行时才求值。
+   （注意不能把整个 `$(call Image/Manifest)` 改成 `$$(call Image/Manifest)`：
+   宏体里含 `ifneq/endif` 条件块，延迟到执行期会原样落进 shell 命令导致编译失败，
+   Run #8 已踩过此坑。）
 10. 补丁 `include/image.mk` 的 `prepare_rootfs` 调用：镜像里 `/etc/rc.d/S*`
     链接真正的来源是 `include/rootfs.mk` 的 `prepare_rootfs`，它会为所有
     `#!/bin/sh /etc/rc.common` 脚本执行 `enable`（只有第 3 个参数列出的名字才
