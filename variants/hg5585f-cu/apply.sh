@@ -421,6 +421,8 @@ rel = filter_removed(rel)
 # before any target-dir-* exists.  So the root is referenced as
 # $$(HG5585F_CU_MANIFEST_ROOT): the `$$` survives the parse-time expansion and
 # the recipe resolves the wildcard when the `install` target actually runs.
+# The probe file is .../etc/openwrt_release, so strip that suffix to get the
+# rootfs root (do not use $(dir ...): it yields <target-dir>/etc).
 # (Do NOT defer the whole $(call Image/Manifest): the macro body contains
 # ifneq/endif lines that only make can process during eval, not the shell.)
 # ---------------------------------------------------------------------------
@@ -436,7 +438,7 @@ if MARK not in t:
     new = (
         MARK + "\n"
         "HG5585F_CU_MANIFEST_ROOT = $(if $(filter 1,$(words $(wildcard $(KDIR)/target-dir-*/etc/openwrt_release))),"
-        "$(patsubst %/,%,$(dir $(wildcard $(KDIR)/target-dir-*/etc/openwrt_release))),$(TARGET_DIR_ORIG))\n"
+        "$(patsubst %/etc/openwrt_release,%,$(wildcard $(KDIR)/target-dir-*/etc/openwrt_release)),$(TARGET_DIR_ORIG))\n"
         "define Image/Manifest\n"
         "\t$(if $(CONFIG_USE_APK), \\\n"
         "\t\t$(call apk,$$(HG5585F_CU_MANIFEST_ROOT)) list --quiet --manifest --no-network \\\n"
