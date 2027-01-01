@@ -18,12 +18,20 @@ git fetch upstream
 git checkout master
 git merge --ff-only upstream/master
 git checkout hg5585f-cu
-git rebase master
-git push --force-with-lease origin hg5585f-cu
+git merge --no-ff master
+git push origin hg5585f-cu
 ```
 
-因为本方案只新增文件，且配置在构建时由上游 `configs/an7581.config` 与
-`configs/release.config` 实时生成，rebase 冲突极少，上游配置更新也会自动生效。
+采用 merge 而不是 rebase，避免重写已推送的提交历史（无需 force push）；
+本方案只新增文件，且配置在构建时由上游 `configs/an7581.config` 与
+`configs/release.config` 实时生成，合并冲突极少，上游配置更新也会自动生效。
+
+> 注意：`build-hg5585f-cu.yml` 的 `push` 触发只看 `variants/hg5585f-cu/**`
+> 与该 workflow 文件本身。纯同步上游的合并提交不会触发编译；如需为新的上游
+> 代码出固件，请在本目录留一处说明改动（或手动 workflow_dispatch）。
+
+当前已同步上游 `master` 至 `667fbe7`（`8b0d59e`/`47c807b`/`667fbe7`，含 `999-06`
+GDM3/4 MBI TX 死锁与 XFI 复位修复，即 2.5G 口 `lan1 down/up` 相关修复）。
 
 ## 构建时做了什么
 
