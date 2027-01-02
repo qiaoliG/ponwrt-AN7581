@@ -463,6 +463,27 @@ if "# 15b. 绑定 Dropbear 到 lan" not in t:
     ) + t[idx:]
     p.write_text(t, encoding="utf-8", newline="")
 
+# 12/13. NTP: keep ntpd as a client only (the device has no RTC and must keep
+#        syncing its own clock), stop serving LAN clients (enable_server=0
+#        drops the -l flag in sysntpd) and replace the Redirect-NTP rule with
+#        a cleanup.  Upgraded devices keep /etc/config/firewall, and a leftover
+#        redirect would DNAT LAN NTP queries to a closed port 123.
+sub(f,
+    "# 12. 预置中国标准时间 (Asia/Shanghai)、512KB 日志缓冲与启用本地 NTP Server (配合 ntp_redirect 消除黑洞)\n",
+    "# 12. 预置中国标准时间 (Asia/Shanghai)、512KB 日志缓冲（仅作 NTP 客户端，不提供 NTP 服务）\n")
+sub(f,
+    "set system.ntp.enable_server='1'\n",
+    "set system.ntp.enable_server='0'\n")
+resub(f,
+    r"# 13\. 强制重定向局域网 NTP \(UDP 123\) 请求至路由器本地已开启监听的 NTP 服务\n"
+    r"if \[ -z \"\$\(uci -q get firewall\.ntp_redirect\)\" \]; then\n"
+    r".*?\nfi\n",
+    "# 13. 清理旧版 NTP 重定向规则（路由器不再提供 NTP 服务；升级设备保留旧 firewall 配置，不删会让 LAN 客户端 NTP 被 DNAT 到未监听的 123 端口）\n"
+    "if uci -q get firewall.ntp_redirect >/dev/null 2>&1; then\n"
+    "    uci -q delete firewall.ntp_redirect\n"
+    "    uci -q commit firewall\n"
+    "fi\n")
+
 # ---------------------------------------------------------------------------
 # files/etc/sysupgrade.conf
 # ---------------------------------------------------------------------------
