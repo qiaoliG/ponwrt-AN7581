@@ -209,6 +209,72 @@ sub(f,
     "        ;;\n"
     "esac\n")
 
+# 1.3 Legacy IPTV preset (pon0.45 / pon0.50 bridge + 169.254.50.2 interface and
+#     the matching firewall zone/rules) does not match the real OLT VLANs
+#     (41/43/46) and clashes with the PonWrt LuCI IPTV page (VLAN 43 ->
+#     ct-iptv-svc + br-iptv, managed by iptv-apply). Replace the preset with a
+#     cleanup of the legacy sections so upgraded devices drop them too.
+p = root / f
+t = read_text(p)
+if "# 1.3 清理旧版 IPTV 预设" not in t:
+    m = re.search(
+        r"# 1\.3 预置单线复用异 VLAN IPTV 桥接与端口隔离.*?"
+        r"set firewall\.allow_iptv_mcast\.target='ACCEPT'\ncommit firewall\nUCIEOF\nfi\n\n",
+        t,
+        flags=re.S,
+    )
+    if not m:
+        raise SystemExit("[ERROR] 1.3 IPTV preset block not found in 99-custom-settings")
+    cleanup = (
+        "# 1.3 清理旧版 IPTV 预设（pon0.45/pon0.50 网桥与 iptv 防火墙 zone），IPTV 现由 PonWrt LuCI IPTV 页面按需生成\n"
+        "_iptv_legacy=0\n"
+        "if [ \"$(uci -q get network.pon0_45.device)\" = \"pon0.45\" ]; then\n"
+        "    uci -q delete network.pon0_45 && _iptv_legacy=1\n"
+        "fi\n"
+        "if [ \"$(uci -q get network.pon0_50.device)\" = \"pon0.50\" ]; then\n"
+        "    uci -q delete network.pon0_50 && _iptv_legacy=1\n"
+        "fi\n"
+        "if [ \"$(uci -q get network.br_iptv.name)\" = \"br-iptv\" ]; then\n"
+        "    uci -q delete network.br_iptv && _iptv_legacy=1\n"
+        "fi\n"
+        "if [ \"$(uci -q get network.iptv.device)\" = \"br-iptv\" ] && [ \"$(uci -q get network.iptv.ipaddr)\" = \"169.254.50.2\" ]; then\n"
+        "    uci -q delete network.iptv && _iptv_legacy=1\n"
+        "fi\n"
+        "if [ \"$_iptv_legacy\" = \"1\" ]; then uci -q commit network; fi\n"
+        "_fw_legacy=0\n"
+        "if [ \"$(uci -q get firewall.iptv.name)\" = \"iptv\" ] && [ \"$(uci -q get firewall.iptv.network)\" = \"iptv\" ]; then\n"
+        "    uci -q delete firewall.iptv && _fw_legacy=1\n"
+        "fi\n"
+        "if [ \"$(uci -q get firewall.allow_iptv_igmp.src)\" = \"iptv\" ]; then\n"
+        "    uci -q delete firewall.allow_iptv_igmp && _fw_legacy=1\n"
+        "fi\n"
+        "if [ \"$(uci -q get firewall.allow_iptv_mcast.src)\" = \"iptv\" ]; then\n"
+        "    uci -q delete firewall.allow_iptv_mcast && _fw_legacy=1\n"
+        "fi\n"
+        "if [ \"$_fw_legacy\" = \"1\" ]; then uci -q commit firewall; fi\n\n"
+    )
+    t = t[:m.start()] + cleanup + t[m.end():]
+    p.write_text(t, encoding="utf-8", newline="")
+
+# 2. rtp2httpd preset: seed only the stock config (anonymous instance), keep it
+#    disabled by default and never overwrite an existing rtp2httpd.main section
+#    (preserves user settings such as enabled/upstream_interface_multicast).
+sub(f,
+    "# 2. 预置 rtp2httpd 高性能组播/RTSP/FCC 代理参数\n"
+    "if [ -f /etc/config/rtp2httpd ]; then\n"
+    "    uci -q delete rtp2httpd.@rtp2httpd[0]\n"
+    "    uci -q delete rtp2httpd.@instance[0]\n"
+    "    uci -q batch <<'UCIEOF'\n"
+    "set rtp2httpd.main=instance\n"
+    "set rtp2httpd.main.enabled='1'\n",
+    "# 2. 预置 rtp2httpd 高性能组播/RTSP/FCC 代理参数（仅首次生成；默认停用，已有 main 段则保留用户设置）\n"
+    "if [ -f /etc/config/rtp2httpd ] && [ -z \"$(uci -q get rtp2httpd.main)\" ]; then\n"
+    "    uci -q delete rtp2httpd.@rtp2httpd[0]\n"
+    "    uci -q delete rtp2httpd.@instance[0]\n"
+    "    uci -q batch <<'UCIEOF'\n"
+    "set rtp2httpd.main=instance\n"
+    "set rtp2httpd.main.enabled='0'\n")
+
 # 3. Tailscale default-off block -> removed entirely
 sub(f,
     "# 3. Tailscale 默认关闭且不开机自启（保留完整核心与 LuCI 入口，已登录配置的升级设备保持原状；抑制 stderr 刷屏）\n"

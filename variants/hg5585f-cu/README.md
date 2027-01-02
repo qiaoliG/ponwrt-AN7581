@@ -53,7 +53,14 @@ git push origin hg5585f-cu
    `DirectInterface='lan'` 与 `_direct='1'`（同时删掉旧配置里被忽略的
    `Interface` 选项，避免启动告警）；`backup-fiberhome-pon.sh`
    不再把脚本自身写入 `sysupgrade.conf`（仅保留三个数据文件），并在
-   `99-custom-settings` 中清理旧版本残留的脚本条目。
+   `99-custom-settings` 中清理旧版本残留的脚本条目；删除旧版固件预置的 IPTV
+   段（`pon0.45`/`pon0.50` 桥端口、`br_iptv`、`169.254.50.2` 的 `iptv` 接口及
+   `firewall.iptv`/`allow_iptv_igmp`/`allow_iptv_mcast`）——它们与 OLT 实际
+   VLAN（41/43/46）及 PonWrt LuCI IPTV 页面（VLAN 43 → `ct-iptv-svc` +
+   `br-iptv`，`luci_iptv_*`）冲突，改为启动时按旧预设签名清理升级设备上的残留段
+   （不触碰 `luci_iptv_*`、`firewall.luci_iptv` 与用户自建 zone）；
+   `rtp2httpd` 预置改为仅首次生成默认段且默认 `enabled='0'`，已有 `main` 段
+   则完全保留用户配置（跨升级不再被覆盖）。
 5. 默认 LAN 地址设为 `192.168.0.1/24`（与 `config_generate` 生成的
    `192.168.1.1/24` 格式一致；仅当仍为出厂默认 `192.168.1.1` 时生效）。
 6. 由上游配置生成 `.build/hg5585f-cu.config` 与 `.build/release.config`：
