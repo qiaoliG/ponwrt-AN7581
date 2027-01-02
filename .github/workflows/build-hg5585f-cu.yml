@@ -288,6 +288,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: hg5585f-cu-v${{ github.run_number }}-${{ github.run_attempt }}-${{ steps.organize.outputs.stamp }}
+          target_commitish: ${{ github.sha }}
           name: PonWrt HG5585F-CU 联通版 精简固件 (run ${{ github.run_number }} · ${{ steps.organize.outputs.human }})
           generate_release_notes: true
           files: output/*
