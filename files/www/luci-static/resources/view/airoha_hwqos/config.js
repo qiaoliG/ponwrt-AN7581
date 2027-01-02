@@ -363,13 +363,13 @@ return view.extend({
 		/* 根据当前实际生效参数反向识别预设（纯只读推导，杜绝状态漂移） */
 		var curQuantaNorm = quantaArr.join(' ');
 		var curEleMb = String(uci.get('airoha_hwqos', 'main', 'proxy_elephant_mb') || '8');
-		var curEleProto = String(uci.get('airoha_hwqos', 'main', 'proxy_elephant_proto') || 'tcp');
+		var curEleProto = String(uci.get('airoha_hwqos', 'main', 'proxy_elephant_proto') || 'smart');
 		var activePreset = 'custom';
-		if (curQuantaNorm === '2000 600 1500 3000 2000 4500' && curEleMb === '8' && curEleProto === 'tcp')
+		if (curQuantaNorm === '2000 600 1500 3000 2000 4500' && curEleMb === '8' && (curEleProto === 'smart' || curEleProto === 'tcp'))
 			activePreset = 'balanced';
-		else if (curQuantaNorm === '1500 400 1200 2500 1800 6000' && curEleMb === '4' && curEleProto === 'tcp')
+		else if (curQuantaNorm === '1500 400 1200 2500 1800 6000' && curEleMb === '4' && (curEleProto === 'smart' || curEleProto === 'tcp'))
 			activePreset = 'gaming';
-		else if (curQuantaNorm === '1800 250 1500 3500 2000 5000' && curEleMb === '4' && curEleProto === 'tcp')
+		else if (curQuantaNorm === '1800 250 1500 3500 2000 5000' && curEleMb === '4' && (curEleProto === 'smart' || curEleProto === 'tcp'))
 			activePreset = 'bulk_clamp';
 
 		var presetBtn = function(id, label) {
@@ -440,11 +440,22 @@ return view.extend({
 						'CNGST=' + (st.qdma1_txq_cngst || 'n/a') + ' (WRED 已安全关闭)')
 				]),
 				E('div', { 'style': cellStyle }, [
-					E('div', { 'style': labelStyle }, _('Honk 透明代理协同状态')),
+					E('div', { 'style': labelStyle }, _('Honk 透明代理 & UDP 大流守护')),
 					E('div', { 'style': valStyle },
-						st.honk_running ? _('🟢 Honk 运行中 · 单向沉降守护') : _('⚪ 直连模式 (Honk 未运行)')),
+						st.honk_running
+							? (st.elephant_proto === 'smart'
+								? _('🟢 Honk · TCP+UDP 智能沉降')
+								: _('🟢 Honk 运行中 · 单向沉降守护'))
+							: (st.elephant_proto === 'smart'
+								? _('⚪ 直连 · TCP+UDP 智能沉降')
+								: _('⚪ 直连模式 (Honk 未运行)'))),
 					E('div', { 'style': 'font-size:11px; opacity:0.7; margin-top:4px;' },
-						_('已沉降大象流: ') + formatBytes(c.elephant_bytes || 0))
+						_('已沉降: ') + formatBytes(c.elephant_bytes || 0) +
+						(st.elephant_proto === 'smart'
+							? (' · ' + (st.udp_demoted_active > 0
+								? _('⚡ 锁存 UDP 大流: %d 条').format(st.udp_demoted_active)
+								: _('锁存 UDP 大流: 0')))
+							: ''))
 				])
 			]),
 
@@ -467,9 +478,12 @@ return view.extend({
 						c.q5_pkts, c.q5_bytes, rates.q5_bps, '#f59e0b', ''),
 					queueBar(_('Q3 默认常规主力层'), 'WRR ' + wQ3 + ' · 争抢份额 ~' + shareQ3 + '%', _('日常网页 / 视频 / UDP 复用隧道 / 默认 PPE 锚点'),
 						c.q3_pkts, c.q3_bytes, rates.q3_bps, '#3b82f6', ''),
-					queueBar(_('Q1 低优后台让路层'), 'WRR ' + wQ1 + ' · 争抢保底 ~' + shareQ1 + '%', _('NAS / BT / DSCP CS1 / 代理 TCP 长传大象流'),
+					queueBar(_('Q1 低优后台让路层'), 'WRR ' + wQ1 + ' · 争抢保底 ~' + shareQ1 + '%', _('NAS / BT / DSCP CS1 / 代理 TCP+UDP 大象流'),
 						c.q1_pkts, c.q1_bytes, rates.q1_bps, '#6b7280',
-						(c.elephant_pkts > 0 ? _('代理/本机大流沉降: ') + formatPkts(c.elephant_pkts) + ' pkts' : ''))
+						(c.elephant_pkts > 0
+							? (_('大流沉降: ') + formatPkts(c.elephant_pkts) + ' pkts' +
+								(c.udp_elephant_pkts > 0 ? (' (含 UDP ' + formatPkts(c.udp_elephant_pkts) + ')') : ''))
+							: ''))
 				])
 			]),
 
@@ -686,21 +700,21 @@ return view.extend({
 				label: _('均衡低延迟（默认）'),
 				quanta: '2000 600 1500 3000 2000 4500',
 				ele_mb: '8',
-				ele_proto: 'tcp',
+				ele_proto: 'smart',
 				extra_p5: []
 			},
 			gaming: {
 				label: _('竞技交互优先（Q5 15:1 压制 Q1，增量补齐 WebRTC/语音 3478-3481）'),
 				quanta: '1500 400 1200 2500 1800 6000',
 				ele_mb: '4',
-				ele_proto: 'tcp',
+				ele_proto: 'smart',
 				extra_p5: ['3478-3481']
 			},
 			bulk_clamp: {
 				label: _('强力压制下载机（Q1 压至 ~2.5% 保底防断连，空闲仍满速）'),
 				quanta: '1800 250 1500 3500 2000 5000',
 				ele_mb: '4',
-				ele_proto: 'tcp',
+				ele_proto: 'smart',
 				extra_p5: []
 			}
 		};
@@ -876,10 +890,11 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.taboption('basic', form.ListValue, 'proxy_elephant_proto', _('大象流沉降作用协议'),
-			_('推荐仅作用于 TCP：避免误杀 Hysteria2 / TUIC / WireGuard 等单连接多路复用 UDP 代理隧道与长时语音/游戏 UDP 流。'));
-		o.value('tcp', _('仅 TCP 单流（推荐，保护多路复用 UDP 隧道）'));
-		o.value('tcp_udp', _('TCP + UDP（同时压制 UDP 大上传，谨慎用于复用隧道）'));
-		o.default = 'tcp';
+			_('推荐使用「TCP + UDP 智能双模」：TCP 按累计字节单向沉降，UDP 使用小包免疫 (<600B) + 双阈值施密特迟滞触发器（持续大包超速才锁存进 Q1 防乱序，停传 10s 自动恢复 Q3，不永久锁死 Hysteria2 / WireGuard / 语音游戏）。'));
+		o.value('smart', _('TCP + UDP 智能双模（推荐：零乱序且 UDP 停传自动恢复 Q3）'));
+		o.value('tcp', _('仅 TCP 单流（完全跳过 UDP 沉降）'));
+		o.value('tcp_udp', _('TCP + UDP 累计字节（旧版硬压制，谨慎用于复用隧道）'));
+		o.default = 'smart';
 		o.rmempty = false;
 
 		o = s.taboption('basic', form.Flag, 'trust_dscp_cs1', _('识别后台 DSCP CS1 自动让路'),

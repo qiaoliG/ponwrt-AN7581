@@ -236,13 +236,24 @@ restore_vlan_egress_qos() {
 }
 
 nft_apply() {
-	local up="$1" p7="$2" p5="$3" p1="$4" hip="$5" hmac="$6" bip="$7" bmac="$8" cs1="$9" ele_mb="${10}" ele_proto="${11:-tcp}"
-	local sp_kbps classify_rules="" ele_fwd_tail="" ele_out_tail="" ele_bytes=0 proto_expr="tcp"
+	local up="$1" p7="$2" p5="$3" p1="$4" hip="$5" hmac="$6" bip="$7" bmac="$8" cs1="$9" ele_mb="${10}" ele_proto="${11:-smart}"
+	local sp_kbps udp_trig_kbps udp_keep_kbps classify_rules=""
+	local ele_fwd_tail="" ele_out_tail="" udp_sets="" udp_chain="" ele_bytes=0 proto_expr="tcp"
 
 	# Q7 SP 分桶速率帽：取上行带宽 ~5%（下限 256 kbytes/s ≈ 2 Mbit/s，上限 2048 kbytes/s ≈ 16 Mbit/s），超限平滑回落至 Q5，零丢包
 	sp_kbps=$(( up * 128 * 5 / 100 ))
 	[ "$sp_kbps" -lt 256 ] && sp_kbps=256
 	[ "$sp_kbps" -gt 2048 ] && sp_kbps=2048
+
+	# UDP 双阈值施密特触发器速率参数（用于 smart 智能双模）：
+	#   - 触发线 R_trig = clamp(25% * up, 256..2560 KB/s ≈ 2..20 Mbps)，配合 burst 256 KB（内核实际满桶 = rate*1s + burst），过滤视频通话与短突发
+	#   - 维持线 R_keep = clamp(1% * up, 32..96 KB/s ≈ 256..768 kbps)，严格低于 Q1 多流并发保底份额防集体振荡，停传 10s 自动恢复 Q3 零乱序
+	udp_trig_kbps=$(( up * 128 * 25 / 100 ))
+	[ "$udp_trig_kbps" -lt 256 ] && udp_trig_kbps=256
+	[ "$udp_trig_kbps" -gt 2560 ] && udp_trig_kbps=2560
+	udp_keep_kbps=$(( up * 128 / 100 ))
+	[ "$udp_keep_kbps" -lt 32 ] && udp_keep_kbps=32
+	[ "$udp_keep_kbps" -gt 96 ] && udp_keep_kbps=96
 
 	# 1. Q7 控制层（ICMP 与控制端口各自独立限速桶，防连坐，超限降入 Q5 WRR；命中后 accept 仅结束本表进入 fw4(0)，免疫大象流沉降）
 	classify_rules="$classify_rules
@@ -278,21 +289,81 @@ nft_apply() {
 		ip6 dscp cs1 counter meta priority set 1 accept comment \"hwqos_q1_cs1\""
 	fi
 
-	# 4. 未进 PPE 的 Honk 透明代理 (dae0) 与本机出站连接单向大象流沉降 (Q3 -> Q1，先快后慢零 TCP 乱序)
-	#    位于 classify_explicit 之后：不依赖原 skb->priority 值（规避 ip_forward_update_priority 干扰），确保 Q7/Q5 与多路复用 UDP 隧道免疫误杀
+	# 4. 未进 PPE 的 Honk 透明代理 (dae0 上行出口，严格排除 oifname br-lan 下行回包) 与本机出站连接大象流沉降 (Q3 -> Q1)
+	#    位于 classify_explicit 之后：不依赖原 skb->priority 值（规避 ip_forward_update_priority 干扰），确保 Q7/Q5 免疫误杀
 	case "$ele_mb" in ''|*[!0-9]*|0) ele_mb=0 ;; esac
-	[ "$ele_proto" = "tcp_udp" ] && proto_expr="{ tcp, udp }"
 	if [ "$ele_mb" -gt 0 ]; then
 		ele_bytes=$(( ele_mb * 1048576 ))
-		ele_fwd_tail="iifname \"dae0\" meta l4proto ${proto_expr} ct original bytes >= ${ele_bytes} counter meta priority set 1 accept comment \"hwqos_q1_elephant\""
-		ele_out_tail="meta l4proto ${proto_expr} ct original bytes >= ${ele_bytes} counter meta priority set 1 accept comment \"hwqos_q1_elephant\""
+		case "$ele_proto" in
+			smart)
+				udp_sets="
+	set udp_trig4 {
+		type ipv4_addr . inet_service . ipv4_addr . inet_service
+		size 2048
+		flags dynamic, timeout
+		timeout 10s
+	}
+	set udp_keep4 {
+		type ipv4_addr . inet_service . ipv4_addr . inet_service
+		size 2048
+		flags dynamic, timeout
+		timeout 15s
+	}
+	set udp_demoted4 {
+		type ipv4_addr . inet_service . ipv4_addr . inet_service
+		size 2048
+		flags dynamic, timeout
+		timeout 10s
+	}
+	set udp_trig6 {
+		type ipv6_addr . inet_service . ipv6_addr . inet_service
+		size 2048
+		flags dynamic, timeout
+		timeout 10s
+	}
+	set udp_keep6 {
+		type ipv6_addr . inet_service . ipv6_addr . inet_service
+		size 2048
+		flags dynamic, timeout
+		timeout 15s
+	}
+	set udp_demoted6 {
+		type ipv6_addr . inet_service . ipv6_addr . inet_service
+		size 2048
+		flags dynamic, timeout
+		timeout 10s
+	}"
+				udp_chain="
+	chain udp_elephant {
+		ip saddr . udp sport . ip daddr . udp dport @udp_demoted4 meta length >= 600 update @udp_keep4 { ip saddr . udp sport . ip daddr . udp dport limit rate over ${udp_keep_kbps} kbytes/second burst 64 kbytes } update @udp_demoted4 { ip saddr . udp sport . ip daddr . udp dport timeout 10s } counter meta priority set 1 accept comment \"hwqos_q1_udp_elephant\"
+		ip saddr . udp sport . ip daddr . udp dport @udp_demoted4 counter meta priority set 1 accept comment \"hwqos_q1_udp_elephant\"
+		meta length >= 600 update @udp_trig4 { ip saddr . udp sport . ip daddr . udp dport limit rate over ${udp_trig_kbps} kbytes/second burst 256 kbytes } add @udp_demoted4 { ip saddr . udp sport . ip daddr . udp dport timeout 10s } counter meta priority set 1 accept comment \"hwqos_q1_udp_elephant\"
+		ip6 saddr . udp sport . ip6 daddr . udp dport @udp_demoted6 meta length >= 600 update @udp_keep6 { ip6 saddr . udp sport . ip6 daddr . udp dport limit rate over ${udp_keep_kbps} kbytes/second burst 64 kbytes } update @udp_demoted6 { ip6 saddr . udp sport . ip6 daddr . udp dport timeout 10s } counter meta priority set 1 accept comment \"hwqos_q1_udp_elephant\"
+		ip6 saddr . udp sport . ip6 daddr . udp dport @udp_demoted6 counter meta priority set 1 accept comment \"hwqos_q1_udp_elephant\"
+		meta length >= 600 update @udp_trig6 { ip6 saddr . udp sport . ip6 daddr . udp dport limit rate over ${udp_trig_kbps} kbytes/second burst 256 kbytes } add @udp_demoted6 { ip6 saddr . udp sport . ip6 daddr . udp dport timeout 10s } counter meta priority set 1 accept comment \"hwqos_q1_udp_elephant\"
+	}"
+				ele_fwd_tail="iifname \"dae0\" oifname != \"br-lan\" meta l4proto tcp ct original bytes >= ${ele_bytes} counter meta priority set 1 accept comment \"hwqos_q1_elephant\"
+		iifname \"dae0\" oifname != \"br-lan\" meta l4proto udp jump udp_elephant"
+				ele_out_tail="meta l4proto tcp ct original bytes >= ${ele_bytes} counter meta priority set 1 accept comment \"hwqos_q1_elephant\"
+		meta l4proto udp jump udp_elephant"
+				;;
+			tcp_udp)
+				proto_expr="{ tcp, udp }"
+				ele_fwd_tail="iifname \"dae0\" oifname != \"br-lan\" meta l4proto ${proto_expr} ct original bytes >= ${ele_bytes} counter meta priority set 1 accept comment \"hwqos_q1_elephant\""
+				ele_out_tail="meta l4proto ${proto_expr} ct original bytes >= ${ele_bytes} counter meta priority set 1 accept comment \"hwqos_q1_elephant\""
+				;;
+			*)
+				ele_fwd_tail="iifname \"dae0\" oifname != \"br-lan\" meta l4proto tcp ct original bytes >= ${ele_bytes} counter meta priority set 1 accept comment \"hwqos_q1_elephant\""
+				ele_out_tail="meta l4proto tcp ct original bytes >= ${ele_bytes} counter meta priority set 1 accept comment \"hwqos_q1_elephant\""
+				;;
+		esac
 	fi
 
 	nft delete table inet "$TABLE" 2>/dev/null || true
 	nft -f - <<EOF
-table inet $TABLE {
+table inet $TABLE {$udp_sets
 	chain classify_explicit {$classify_rules
-	}
+	}$udp_chain
 	chain forward {
 		type filter hook forward priority filter - 5; policy accept;
 		iifname "br-iptv" accept
@@ -373,8 +444,11 @@ do_start() {
 	config_get bmac_raw main bulk_mac ""
 	config_get_bool cs1 main trust_dscp_cs1 1
 	config_get ele_mb main proxy_elephant_mb "8"
-	config_get ele_proto main proxy_elephant_proto "tcp"
-	[ "$ele_proto" = "tcp_udp" ] || ele_proto="tcp"
+	config_get ele_proto main proxy_elephant_proto "smart"
+	case "$ele_proto" in
+		smart|tcp|tcp_udp) ;;
+		*) ele_proto="smart" ;;
+	esac
 
 	blocked_sp=$(detect_blocked_sp_ports "$p7_raw")
 	[ -n "$blocked_sp" ] && log "WARNING: stripped high-bandwidth port(s) [$blocked_sp] from prio7_dport (SP) to prevent queue starvation"
@@ -467,10 +541,10 @@ do_log() {
 
 do_status_json() {
 	local enabled=0 up=0 dev="pon0" cfg_ch="auto" det_ch="unknown" quanta_cfg=""
-	local p7_cfg="" p5_cfg="" p3_cfg="" p1_cfg="" hip_cfg="" bip_cfg="" hmac_cfg="" bmac_cfg="" ele_mb=8 ele_proto="tcp" cs1=1
+	local p7_cfg="" p5_cfg="" p3_cfg="" p1_cfg="" hip_cfg="" bip_cfg="" hmac_cfg="" bmac_cfg="" ele_mb=8 ele_proto="smart" cs1=1
 	local qos_mode="" txq_cngst="" dyn_thr="" qdisc_out nft_out dp
 	local htb_off=0 ets_off=0 active=0 rate_str="" hw_sent_pkts=0 hw_sent_bytes=0 dev_tx_bytes=0 dev_tx_pkts=0
-	local ppe_bnd=0 ppe_tot=0 honk_running=0 now_ms=0
+	local ppe_bnd=0 ppe_tot=0 honk_running=0 now_ms=0 udp_demoted_cnt=0 udp_demoted_keys=""
 	local counters_json chan_pkts_json top_flows_json lan_hosts_json
 
 	config_load airoha_hwqos 2>/dev/null || true
@@ -489,8 +563,11 @@ do_status_json() {
 	config_get hmac_cfg main high_mac ""
 	config_get bmac_cfg main bulk_mac ""
 	config_get ele_mb main proxy_elephant_mb "8"
-	config_get ele_proto main proxy_elephant_proto "tcp"
-	[ "$ele_proto" = "tcp_udp" ] || ele_proto="tcp"
+	config_get ele_proto main proxy_elephant_proto "smart"
+	case "$ele_proto" in
+		smart|tcp|tcp_udp) ;;
+		*) ele_proto="smart" ;;
+	esac
 	config_get_bool cs1 main trust_dscp_cs1 1
 	dev=$(sanitize_dev "$dev"); [ -n "$dev" ] || dev="pon0"
 	dp="/sys/kernel/debug/airoha-xpon-${dev}/datapath"
@@ -568,12 +645,38 @@ do_status_json() {
 			else if (tag ~ /^hwqos_q5_/) { q5p += p; q5b += b }
 			else if (tag ~ /^hwqos_q3_/) { q3p += p; q3b += b }
 			else if (tag == "hwqos_q1_elephant") { q1p += p; q1b += b; ele_p += p; ele_b += b }
+			else if (tag == "hwqos_q1_udp_elephant") { q1p += p; q1b += b; ele_p += p; ele_b += b; uele_p += p; uele_b += b }
 			else if (tag ~ /^hwqos_q1_/) { q1p += p; q1b += b }
 		}
 		END {
-			printf "{\"q7_pkts\":%.0f,\"q7_bytes\":%.0f,\"q7_overflow_pkts\":%.0f,\"q5_pkts\":%.0f,\"q5_bytes\":%.0f,\"q3_pkts\":%.0f,\"q3_bytes\":%.0f,\"q1_pkts\":%.0f,\"q1_bytes\":%.0f,\"elephant_pkts\":%.0f,\"elephant_bytes\":%.0f}",
-				q7p+0, q7b+0, q7ov_p+0, q5p+0, q5b+0, q3p+0, q3b+0, q1p+0, q1b+0, ele_p+0, ele_b+0
+			printf "{\"q7_pkts\":%.0f,\"q7_bytes\":%.0f,\"q7_overflow_pkts\":%.0f,\"q5_pkts\":%.0f,\"q5_bytes\":%.0f,\"q3_pkts\":%.0f,\"q3_bytes\":%.0f,\"q1_pkts\":%.0f,\"q1_bytes\":%.0f,\"elephant_pkts\":%.0f,\"elephant_bytes\":%.0f,\"udp_elephant_pkts\":%.0f,\"udp_elephant_bytes\":%.0f}",
+				q7p+0, q7b+0, q7ov_p+0, q5p+0, q5b+0, q3p+0, q3b+0, q1p+0, q1b+0, ele_p+0, ele_b+0, uele_p+0, uele_b+0
 		}')
+
+	# 从内存中已读取的 nft_out 解析当前处于 @udp_demoted4/6 锁存态的活跃 UDP 大象流（仅解析 elements = { ... }，零额外子进程开销）
+	udp_demoted_keys=$(printf '%s\n' "$nft_out" | awk '
+		/set udp_demoted[46] \{/ { in_set=1; in_elem=0; next }
+		in_set && /^\t\}/ { in_set=0; in_elem=0; next }
+		in_set && /elements = \{/ { in_elem=1 }
+		in_set && in_elem {
+			line = $0
+			gsub(/.*elements = \{|\}/, "", line)
+			n = split(line, items, ",")
+			for (i = 1; i <= n; i++) {
+				s = items[i]
+				sub(/ expires .*/, "", s)
+				gsub(/^[ \t]+|[ \t]+$/, "", s)
+				if (split(s, f, " . ") == 4) {
+					gsub(/[ \t]/, "", f[1]); gsub(/[ \t]/, "", f[2])
+					gsub(/[ \t]/, "", f[3]); gsub(/[ \t]/, "", f[4])
+					print f[1] "|" f[2] "|" f[3] "|" f[4]
+				}
+			}
+			if ($0 ~ /\}/) in_elem=0
+		}')
+	if [ -n "$udp_demoted_keys" ]; then
+		udp_demoted_cnt=$(printf '%s\n' "$udp_demoted_keys" | wc -l | tr -d ' ')
+	fi
 
 	# 使用轻量 /sys/kernel/debug/ppe/bind（仅遍历已绑定流，避免全表扫描 /entries 引发百毫秒级开销）
 	if [ -r /sys/kernel/debug/ppe/bind ]; then
@@ -640,7 +743,8 @@ do_status_json() {
 		top_flows_json=$(head -n 300 /proc/net/nf_conntrack 2>/dev/null | awk \
 			-v p7="$p7_cfg" -v p5="$p5_cfg $p3_cfg" -v p1="$p1_cfg" \
 			-v hip="$hip_cfg" -v bip="$bip_cfg" -v hmac="$hmac_cfg" -v bmac="$bmac_cfg" \
-			-v ipmac="$ip_mac_map" -v ele_mb="${ele_mb:-8}" -v ele_proto="$ele_proto" '
+			-v ipmac="$ip_mac_map" -v ele_mb="${ele_mb:-8}" -v ele_proto="$ele_proto" \
+			-v udp_dem="$udp_demoted_keys" '
 		function load_ports(str, arr, ranges,   n, a, i) {
 			gsub(/,/, " ", str)
 			n = split(str, a, " ")
@@ -683,6 +787,10 @@ do_status_json() {
 			for (i = 1; i <= n_im; i++) {
 				if (split(im_lines[i], kv, " ") == 2) ip2mac[kv[1]] = kv[2]
 			}
+			n_ud = split(udp_dem, ud_lines, "\n")
+			for (i = 1; i <= n_ud; i++) {
+				if (ud_lines[i] != "") udem[ud_lines[i]] = 1
+			}
 			ele_lim = (ele_mb + 0) * 1048576
 		}
 		{
@@ -705,10 +813,12 @@ do_status_json() {
 			dmac = (dst in ip2mac) ? ip2mac[dst] : ""
 			path = hw ? "PPE 硬卸载" : (off ? "Flow 软卸载" : "CPU / Honk")
 			ele_proto_ok = (proto == "tcp" || (ele_proto == "tcp_udp" && proto == "udp"))
+			ukey = src "|" sport "|" dst "|" dport
 			q = "Q3 默认"
 			if (proto == "icmp" || proto == "icmpv6" || match_port(dport, p7m, p7r)) q = "Q7 控制(SP)"
 			else if ((src in hipm) || (dst in hipm) || (smac in hmacm) || (dmac in hmacm) || match_port(dport, p5m, p5r)) q = "Q5 交互"
 			else if ((src in bipm) || (dst in bipm) || (smac in bmacm) || (dmac in bmacm) || match_port(dport, p1m, p1r)) q = "Q1 低优"
+			else if (proto == "udp" && ele_proto == "smart" && (ukey in udem)) q = "Q1 UDP大流(动态)"
 			else if (!hw && !off && ele_lim > 0 && ele_proto_ok && obytes >= ele_lim) q = "Q1 沉降大流"
 
 			tot = obytes
@@ -731,12 +841,12 @@ do_status_json() {
 
 	pidof honk-core >/dev/null 2>&1 && honk_running=1
 
-	printf '{"ts_ms":%s,"enabled":%d,"active":%d,"device":"%s","configured_mbit":%d,"effective_rate":"%s","quanta":"%s","configured_channel":"%s","detected_channel":"%s","htb_offloaded":%d,"ets_offloaded":%d,"qdma1_qos_mode":"%s","qdma1_txq_cngst":"%s","qdma1_dyn_thr":"%s","xpon_chan_pkts":%s,"hw_ets_packets":%s,"hw_ets_bytes":%s,"dev_tx_bytes":%s,"dev_tx_packets":%s,"ppe_bound":%d,"ppe_total":%d,"honk_running":%d,"counters":%s,"top_flows":%s,"lan_hosts":%s}\n' \
+	printf '{"ts_ms":%s,"enabled":%d,"active":%d,"device":"%s","configured_mbit":%d,"effective_rate":"%s","quanta":"%s","configured_channel":"%s","detected_channel":"%s","htb_offloaded":%d,"ets_offloaded":%d,"qdma1_qos_mode":"%s","qdma1_txq_cngst":"%s","qdma1_dyn_thr":"%s","xpon_chan_pkts":%s,"hw_ets_packets":%s,"hw_ets_bytes":%s,"dev_tx_bytes":%s,"dev_tx_packets":%s,"ppe_bound":%d,"ppe_total":%d,"honk_running":%d,"elephant_proto":"%s","udp_demoted_active":%d,"counters":%s,"top_flows":%s,"lan_hosts":%s}\n' \
 		"${now_ms:-0}" "$enabled" "$active" "$(json_escape "$dev")" "${up:-0}" "$(json_escape "$rate_str")" \
 		"$(json_escape "$quanta_cfg")" "$(json_escape "$cfg_ch")" "$(json_escape "$det_ch")" "$htb_off" "$ets_off" \
 		"$(json_escape "$qos_mode")" "$(json_escape "$txq_cngst")" "$(json_escape "$dyn_thr")" \
 		"$chan_pkts_json" "$hw_sent_pkts" "$hw_sent_bytes" "${dev_tx_bytes:-0}" "${dev_tx_pkts:-0}" "$ppe_bnd" "$ppe_tot" "$honk_running" \
-		"$counters_json" "$top_flows_json" "$lan_hosts_json"
+		"$(json_escape "$ele_proto")" "${udp_demoted_cnt:-0}" "$counters_json" "$top_flows_json" "$lan_hosts_json"
 }
 
 case "$1" in

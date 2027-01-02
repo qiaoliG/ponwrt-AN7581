@@ -32,7 +32,7 @@ config hwqos 'main'
 	option trust_dscp_cs1 '1'
 	# Honk 透明代理 (dae0) 及本机未进 PPE 出站连接的单向大象流沉降阈值（MiB，0=关闭；位于 Q7/Q5 之后，不误杀高优流）
 	option proxy_elephant_mb '8'
-	# 大象流自动沉降协议：tcp（默认，仅沉降独立 TCP 长传大流，保护 Hysteria2/TUIC/WireGuard 多路复用 UDP 隧道）| tcp_udp
-	option proxy_elephant_proto 'tcp'
+	# 大象流自动沉降协议：smart（默认：TCP 按字节沉降 + UDP 按双阈值施密特触发器动态沉降，零乱序且传完自动恢复 Q3）| tcp | tcp_udp
+	option proxy_elephant_proto 'smart'
 	# WRR 队列 Q0..Q5 的 quantum（Q1=600 低优保底, Q3=3000 默认主力, Q5=4500 交互高权）
 	option quanta '2000 600 1500 3000 2000 4500'
