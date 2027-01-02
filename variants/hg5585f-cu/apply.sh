@@ -519,21 +519,19 @@ if "# 先确保 cgroup v2 memory 控制器" in t:
 # ---------------------------------------------------------------------------
 sub("files/etc/hotplug.d/iface/98-ponwrt-tuning",
     "    lan|wan|tailscale)", "    lan|wan)")
-sub("files/usr/libexec/airoha-hwqos.sh",
-    "不受 fw4 reload / honk-ppe-gate.sh 重写 offload_ft 影响",
-    "不受 fw4 reload 重写流表影响")
 sub("files/etc/rc.local",
     "# 统一委托给单一幂等调优脚本（避免与 sysctl.d / hotplug / honk-ppe-gate 互踩）",
     "# 统一委托给单一幂等调优脚本（避免与 sysctl.d / hotplug 互踩）")
 sub("files/etc/config/airoha_hwqos",
-    "# WRR 高权重（队列 5）：高交互管理/隧道端口（如 SSH / RDP / WireGuard / Tailscale）\n"
     "\toption prio5_dport '22 3389 41641'",
-    "# WRR 高权重（队列 5）：高交互管理/隧道端口（如 SSH / RDP / WireGuard）\n"
     "\toption prio5_dport '22 3389'")
 # hwqos script fallback default must match the UCI default above
 sub("files/usr/libexec/airoha-hwqos.sh",
-    'config_get p5 main prio5_dport "22 3389 41641"',
-    'config_get p5 main prio5_dport "22 3389"')
+    'config_get p5_raw main prio5_dport "22 3389 41641"',
+    'config_get p5_raw main prio5_dport "22 3389"')
+sub("files/usr/libexec/airoha-hwqos.sh",
+    'config_get p5_cfg main prio5_dport "22 3389 41641"',
+    'config_get p5_cfg main prio5_dport "22 3389"')
 
 # backup-fiberhome-pon.sh: keep the plaintext LOID/SN memo root-only (0600)
 f_bak = "files/usr/sbin/backup-fiberhome-pon.sh"

@@ -417,7 +417,59 @@ parse_dt_reserved_memory() {
 
 	[ -n "$npu_items" ] && DT_NPU_REGIONS="[${npu_items}]"
 	[ -n "$qdma_items" ] && DT_QDMA_REGIONS="[${qdma_items}]"
-	if [ "$soc" = "en7581" ]; then
+
+	# Prefer live kernel sysfs (dynamic QDMA CMA pool) over static DT fallback
+	local sys_desc="" sys_mode="" eth_d cma_line cma_range cma_start cma_end cma_kb cma_bytes cma_h
+	for eth_d in "${ROOT}"/sys/devices/platform/soc/*.ethernet "${ROOT}"/sys/devices/platform/*.ethernet; do
+		if [ -r "$eth_d/qdma_hfwd_desc" ]; then
+			read -r sys_desc < "$eth_d/qdma_hfwd_desc" 2>/dev/null || sys_desc=""
+			[ -r "$eth_d/qdma_hfwd_mode" ] && read -r sys_mode < "$eth_d/qdma_hfwd_mode" 2>/dev/null || sys_mode=""
+			break
+		fi
+	done
+	to_uint "${sys_desc:-0}"; sys_desc=$_U
+
+	if [ "$DT_QDMA_REGIONS" = "[]" ] && [ "$sys_mode" = "cma" ]; then
+		cma_line=$(dmesg 2>/dev/null | grep 'reserved mem:.*0x.*qdma-cma' | head -n 1 || true)
+		if [ -n "$cma_line" ]; then
+			cma_range=$(printf '%s\n' "$cma_line" | awk '{ for(i=1;i<=NF;i++) if($i ~ /^0x[0-9a-fA-F]+\.\.0x[0-9a-fA-F]+$/) { print $i; exit } }')
+			cma_kb=$(printf '%s\n' "$cma_line" | awk '{ if(match($0, /\([0-9]+ KiB\)/)) { s=substr($0, RSTART+1, RLENGTH-6); print s+0 } }')
+			if [ -n "$cma_range" ] && [ "${cma_kb:-0}" -gt 0 ] 2>/dev/null; then
+				cma_start="${cma_range%%..*}"
+				cma_end="${cma_range#*..}"
+				cma_bytes=$((cma_kb * 1024))
+				cma_h=$(fmt_bytes_human "$cma_bytes")
+				DT_QDMA_REGIONS=$(printf '[{"name":"qdma-cma","start":"%s","end":"%s","size":"%s","bytes":%s}]' \
+					"$cma_start" "$cma_end" "$cma_h" "$cma_bytes")
+			fi
+		fi
+		# Fallback to DT qdma-cma size property if dmesg ring buffer has wrapped
+		if [ "$DT_QDMA_REGIONS" = "[]" ] && [ -f "$rmem_root/qdma-cma/size" ]; then
+			raw=$(hexdump -v -e '4/1 "%02x" " "' "$rmem_root/qdma-cma/size" 2>/dev/null)
+			set -- $raw
+			if [ "$scells" -eq 2 ] && [ -n "${2:-}" ]; then
+				cma_bytes=$(( (0x$1 << 32) | 0x$2 ))
+			elif [ "$scells" -eq 1 ] && [ -n "${1:-}" ]; then
+				cma_bytes=$((0x$1))
+			else
+				cma_bytes=0
+			fi
+			if [ "${cma_bytes:-0}" -gt 0 ] 2>/dev/null; then
+				cma_h=$(fmt_bytes_human "$cma_bytes")
+				DT_QDMA_REGIONS=$(printf '[{"name":"qdma-cma","start":"dynamic","end":"dynamic","size":"%s","bytes":%s}]' \
+					"$cma_h" "$cma_bytes")
+			fi
+		fi
+	fi
+
+	if [ "$sys_desc" -gt 0 ] 2>/dev/null; then
+		local k_label="$((sys_desc / 1024))K"
+		if [ "$sys_mode" = "cma" ]; then
+			DT_QDMA_POOL_PROFILE="${k_label} (CMA)"
+		else
+			DT_QDMA_POOL_PROFILE="$k_label"
+		fi
+	elif [ "$soc" = "en7581" ]; then
 		if [ "$qdma0_bytes" -ge 33554432 ]; then
 			DT_QDMA_POOL_PROFILE="16K"
 		elif [ "$qdma0_bytes" -ge 16777216 ]; then

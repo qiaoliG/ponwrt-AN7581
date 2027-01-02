@@ -177,6 +177,20 @@ if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/17-pon-userspace-omc
     ./scripts/feeds install -p pon_userspace -f || true
 fi
 
+if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/18-pon-userspace-epon-mpcp-overview.patch" ]; then
+    if ! grep -q "displayMpcpState" "./feeds/pon_userspace/luci-app-pon/htdocs/luci-static/resources/view/status/include/26_pon.js" 2>/dev/null; then
+        apply_feed_patch "feeds/pon_userspace" "$TOP_DIR/patches/18-pon-userspace-epon-mpcp-overview.patch" "LuCI PON overview EPON MPCP state display (upstream pon-userspace PR #29)"
+    fi
+    ./scripts/feeds install -p pon_userspace -f || true
+fi
+
+if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/19-pon-userspace-omci-multigem-vid-any-fallback.patch" ]; then
+    if ! grep -q "first_unicast" "./feeds/pon_userspace/airoha-pon-daemons/src/src/omci/backend.rs" 2>/dev/null; then
+        apply_feed_patch "feeds/pon_userspace" "$TOP_DIR/patches/19-pon-userspace-omci-multigem-vid-any-fallback.patch" "OMCI multi-GEM DATA_PATH_VLAN_ANY unicast fallback (upstream pon-userspace PR #25)"
+    fi
+    ./scripts/feeds install -p pon_userspace -f || true
+fi
+
 # 5.1 适配 immortalwrt/packages 移除 lang/rust：将 pon_userspace 的 Rust 包迁移至核心 include/rust-package.mk
 if [ -d "./feeds/pon_userspace" ] && [ ! -f "./feeds/packages/lang/rust/rust-package.mk" ] && [ -f "./include/rust-package.mk" ]; then
     echo "--> Migrating pon_userspace Rust Makefiles to core include/rust-package.mk..."

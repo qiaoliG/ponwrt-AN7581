@@ -1,0 +1,14 @@
+{
+	"admin/network/airoha_hwqos": {
+		"title": "硬件 QoS",
+		"order": 86,
+		"action": {
+			"type": "view",
+			"path": "airoha_hwqos/config"
+		},
+		"depends": {
+			"acl": [ "luci-app-airoha-hwqos" ],
+			"fs": { "/usr/libexec/airoha-hwqos.sh": "executable" }
+		}
+	}
+}

@@ -1,6 +1,20 @@
 #!/bin/sh
-# PON 重新注册/WAN 重拨后重新下发硬件 QoS（脚本幂等；未启用时为空操作）
+# PON 重新注册 / WAN 重拨后幂等重下发硬件 QoS（兼容自定义 WAN 接口名与多拨；未启用时为空操作）
 [ "$ACTION" = "ifup" ] || exit 0
-[ "$INTERFACE" = "wan" ] || exit 0
 [ "$(uci -q get airoha_hwqos.main.enabled)" = "1" ] || exit 0
+
+QOS_DEV="$(uci -q get airoha_hwqos.main.device 2>/dev/null)"
+[ -n "$QOS_DEV" ] || QOS_DEV="pon0"
+
+case "$INTERFACE" in
+	lan|loopback|iptv*) exit 0 ;;
+	wan|wan6|wan_6) ;;
+	*)
+		case "${DEVICE:-}" in
+			"$QOS_DEV"|"$QOS_DEV".*|pppoe-*) ;;
+			*) exit 0 ;;
+		esac
+		;;
+esac
+
 /usr/libexec/airoha-hwqos.sh start >/dev/null 2>&1 &

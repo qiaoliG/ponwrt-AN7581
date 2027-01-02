@@ -30,8 +30,12 @@ git push origin hg5585f-cu
 > 与该 workflow 文件本身。纯同步上游的合并提交不会触发编译；如需为新的上游
 > 代码出固件，请在本目录留一处说明改动（或手动 workflow_dispatch）。
 
-当前已同步上游 `master` 至 `06477a6`（LxinWrt 主题替代 MaoFan、CPU 核心温度口径对齐；
-上一基线 `667fbe7` 含 `999-06` GDM3/4 MBI TX 死锁与 XFI 复位修复）。
+当前已同步上游 `master` 至 `38c3f5b`（conntrack 长连接/UDP 超时恢复 OpenWrt 基线
+7440/60/180；QDMA CMA 动态缓冲池 80 MiB reusable + `airoha,qdma-hfwd-desc=<4096>`，
+含 `-EPROBE_DEFER` 释放时序修复；硬件 QoS v2 与 LuCI「网络 → 硬件 QoS」页面保留；
+`luci-app-airoha-npu` 适配 CMA 档位；EPON MPCP/OMCI VID_ANY 补丁）。
+上一基线 `06477a6`（LxinWrt 主题替代 MaoFan、CPU 核心温度口径对齐），
+`667fbe7` 含 `999-06` GDM3/4 MBI TX 死锁与 XFI 复位修复。
 
 ## 构建时做了什么
 
@@ -47,7 +51,12 @@ git push origin hg5585f-cu
    `htdocs/luci-static/resources/view/lxinwrt/dashboard.js`）：该页只适配 lxinwrt
    主题、在 Bootstrap 下排版错乱，且菜单项 `admin/dashboard` 的 `order=1` 会抢占
    首页；删除后菜单不再出现 Dashboard，首页回到标准 Status → Overview，
-   lxinwrt 主题本身仍保留可选。
+   lxinwrt 主题本身仍保留可选。上游硬件 QoS v2 把「网络 → 硬件 QoS」页面随
+   `files/` 提供（`files/usr/share/luci/menu.d/luci-app-airoha-hwqos.json`、
+   `files/usr/share/rpcd/acl.d/luci-app-airoha-hwqos.json`、
+   `files/www/luci-static/resources/view/airoha_hwqos/config.js`，不依赖 LuCI 包），
+   本变体保留该菜单（功能默认 `enabled='0'`）；脚本里 `dae0`/`honk` 相关逻辑因本变体
+   无 Honk 而自然不生效。
 3. 删除 firewall4 的 `002-firewall4-add-honk-ppe-offload-gate.patch`
    （其余 001/003/004/005/006/007 补丁已实测可正常依次应用）。
 4. 清理 `99-custom-settings`、`sysupgrade.conf`、`ponwrt-net-tuning.sh` 等
@@ -132,7 +141,8 @@ git push origin hg5585f-cu
     `99-custom-settings` 里的对应 `disable` 语句保留，作为升级场景的兜底。
 11. 安全/健壮性小修：`backup-fiberhome-pon.sh` 开头 `umask 077` 并对
     `/etc/fiberhome_pon_info.txt`（含明文 LOID/SN）补 `chmod 600`；
-    `airoha-hwqos.sh` 的 `prio5_dport` fallback 默认值去掉 Tailscale 端口 41641；
+    `airoha-hwqos.sh` 的 `prio5_dport` fallback 默认值（v2 起为 `p5_raw`/`p5_cfg`
+    两处）与 `/etc/config/airoha_hwqos` 默认值都去掉 Tailscale 端口 41641；
     `50-fw4-bridge-reload` 增加 `firewall enabled` 与 `flow_offloading=1` 检查，
     并把后台子 shell 的 stdin/stdout/stderr 重定向到 `/dev/null`。
 12. CI：所有 Action 固定到 commit SHA；缓存拆分为 ccache（按 run 轮转、始终恢复
