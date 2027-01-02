@@ -310,13 +310,32 @@ sub(f,
     'for path in "/usr/bin/honk" "/usr/bin/honk-core" "/etc/honk" "/etc/config/honk" "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" "/etc/tailscale" "/etc/nftables.d/30-sidestore.nft" "/etc/awavenue-whitelist.txt" "/etc/awavenue-ads.disabled" "/etc/dnsmasq.d/90-awavenue-ads.conf"; do',
     'for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt"; do')
 
-# 9b. Drop stale self-preserved script entries written by older backup scripts
-#     (keeps upgraded devices from overwriting the new firmware's PON scripts)
-if "# 9b. 清理 sysupgrade.conf 中旧版脚本自保留条目" not in read_text(root / f):
+# 9b. Clean stale entries that older firmware wrote into /etc/sysupgrade.conf
+#     (self-preserved PON scripts, removed honk/tailscale/awavenue/sidestore
+#     paths), delete the stale sidestore nft rule restored from an old backup,
+#     and re-sync the PON scripts with the freshly flashed /rom copies (the old
+#     backup tar overwrites them once during sysupgrade).
+if "# 9b. 清理 sysupgrade.conf 中旧版残留条目" not in read_text(root / f):
     sub(f,
         'for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt"; do\n',
-        "# 9b. 清理 sysupgrade.conf 中旧版脚本自保留条目（脚本随固件更新，仅保留数据文件）\n"
-        "sed -i '/^\\/usr\\/sbin\\/backup-fiberhome-pon\\.sh$/d; /^\\/usr\\/sbin\\/restore-fiberhome-pon\\.sh$/d' \"$SYSUPGRADE_CONF\" 2>/dev/null || true\n"
+        "# 9b. 清理 sysupgrade.conf 中旧版残留条目（脚本自保留、已移除组件），并修正被旧备份还原的文件\n"
+        "sed -i -e '/^\\/usr\\/sbin\\/backup-fiberhome-pon\\.sh$/d' \\\n"
+        "       -e '/^\\/usr\\/sbin\\/restore-fiberhome-pon\\.sh$/d' \\\n"
+        "       -e '/^\\/etc\\/nftables\\.d\\/30-sidestore\\.nft$/d' \\\n"
+        "       -e '/^\\/usr\\/bin\\/honk$/d' -e '/^\\/usr\\/bin\\/honk-core$/d' \\\n"
+        "       -e '/^\\/etc\\/honk$/d' -e '/^\\/etc\\/config\\/honk$/d' \\\n"
+        "       -e '/^\\/etc\\/tailscale$/d' \\\n"
+        "       -e '/^\\/etc\\/awavenue-whitelist\\.txt$/d' \\\n"
+        "       -e '/^\\/etc\\/awavenue-ads\\.disabled$/d' \\\n"
+        "       -e '/^\\/etc\\/dnsmasq\\.d\\/90-awavenue-ads\\.conf$/d' \\\n"
+        "       \"$SYSUPGRADE_CONF\" 2>/dev/null || true\n"
+        "rm -f /etc/nftables.d/30-sidestore.nft 2>/dev/null || true\n"
+        "for _pon_script in backup-fiberhome-pon.sh restore-fiberhome-pon.sh; do\n"
+        "    if [ -f \"/rom/usr/sbin/$_pon_script\" ] && ! cmp -s \"/rom/usr/sbin/$_pon_script\" \"/usr/sbin/$_pon_script\" 2>/dev/null; then\n"
+        "        cp -f \"/rom/usr/sbin/$_pon_script\" \"/usr/sbin/$_pon_script\" 2>/dev/null || true\n"
+        "        chmod 755 \"/usr/sbin/$_pon_script\" 2>/dev/null || true\n"
+        "    fi\n"
+        "done\n"
         'for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt"; do\n')
 
 # 8. dnsmasq default syslog logging + no /root/.wgetrc hsts override (variant:
