@@ -360,6 +360,28 @@ return view.extend({
 				'click': ui.createHandlerFn(this, 'handleQuickToggle', true)
 			}, _('⚡ 一键开启硬件 QoS'));
 
+		/* 根据当前实际生效参数反向识别预设（纯只读推导，杜绝状态漂移） */
+		var curQuantaNorm = quantaArr.join(' ');
+		var curEleMb = String(uci.get('airoha_hwqos', 'main', 'proxy_elephant_mb') || '8');
+		var curEleProto = String(uci.get('airoha_hwqos', 'main', 'proxy_elephant_proto') || 'tcp');
+		var activePreset = 'custom';
+		if (curQuantaNorm === '2000 600 1500 3000 2000 4500' && curEleMb === '8' && curEleProto === 'tcp')
+			activePreset = 'balanced';
+		else if (curQuantaNorm === '1500 400 1200 2500 1800 6000' && curEleMb === '4' && curEleProto === 'tcp')
+			activePreset = 'gaming';
+		else if (curQuantaNorm === '1800 250 1500 3500 2000 5000' && curEleMb === '4' && curEleProto === 'tcp')
+			activePreset = 'bulk_clamp';
+
+		var presetBtn = function(id, label) {
+			var isCur = (activePreset === id);
+			return E('button', {
+				'class': 'cbi-button ' + (isCur ? 'cbi-button-action' : 'cbi-button-neutral'),
+				'type': 'button',
+				'disabled': readonly || null,
+				'click': ui.createHandlerFn(this, 'handleApplyPreset', id)
+			}, (isCur ? '✓ ' : '') + label);
+		}.bind(this);
+
 		return E('div', { 'class': 'cbi-section', 'id': 'hwqos-status-card' }, [
 			/* 标题栏与一键控制区 */
 			E('div', { 'style': 'display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;' }, [
@@ -470,7 +492,7 @@ return view.extend({
 				])
 			]),
 
-			/* 稳态带宽 88% 快速换算 & 无状态场景权重预设条（不覆盖自定义设备/端口） */
+			/* 稳态带宽 88% 快速换算 & 无状态一键场景权重预设条（不覆盖自定义设备/端口） */
 			E('div', {
 				'style': 'display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding-top:8px; border-top:1px dashed rgba(128,128,128,0.25); font-size:12px;'
 			}, [
@@ -492,25 +514,11 @@ return view.extend({
 					}, _('按 88% 填入'))
 				]),
 				E('div', { 'style': 'display:flex; align-items:center; gap:6px; flex-wrap:wrap;' }, [
-					E('span', { 'style': 'opacity:0.8;' }, _('🎯 策略预设 (保留自定义设备):')),
-					E('button', {
-						'class': 'cbi-button cbi-button-neutral',
-						'type': 'button',
-						'disabled': readonly || null,
-						'click': ui.createHandlerFn(this, 'handleApplyPreset', 'balanced')
-					}, _('⚖️ 均衡低延迟')),
-					E('button', {
-						'class': 'cbi-button cbi-button-neutral',
-						'type': 'button',
-						'disabled': readonly || null,
-						'click': ui.createHandlerFn(this, 'handleApplyPreset', 'gaming')
-					}, _('🎮 竞技交互优先')),
-					E('button', {
-						'class': 'cbi-button cbi-button-neutral',
-						'type': 'button',
-						'disabled': readonly || null,
-						'click': ui.createHandlerFn(this, 'handleApplyPreset', 'bulk_clamp')
-					}, _('🧊 强力压制下载机'))
+					E('span', { 'style': 'opacity:0.8;' },
+						_('🎯 一键场景预设') + (activePreset === 'custom' ? _(' (当前: 自定义)') : '') + ':'),
+					presetBtn('balanced', _('⚖️ 均衡低延迟')),
+					presetBtn('gaming', _('🎮 竞技交互优先')),
+					presetBtn('bulk_clamp', _('🧊 强力压制下载机'))
 				])
 			]),
 
@@ -672,6 +680,7 @@ return view.extend({
 	},
 
 	handleApplyPreset: function(name) {
+		var self = this;
 		var presets = {
 			balanced: {
 				label: _('均衡低延迟（默认）'),
@@ -681,7 +690,7 @@ return view.extend({
 				extra_p5: []
 			},
 			gaming: {
-				label: _('竞技交互优先（Q5 15:1 压制 Q1，并增量合并 WebRTC/语音端口 3478-3481）'),
+				label: _('竞技交互优先（Q5 15:1 压制 Q1，增量补齐 WebRTC/语音 3478-3481）'),
 				quanta: '1500 400 1200 2500 1800 6000',
 				ele_mb: '4',
 				ele_proto: 'tcp',
@@ -696,7 +705,10 @@ return view.extend({
 			}
 		};
 		var p = presets[name];
-		if (!p) return;
+		if (!p) return Promise.resolve();
+
+		if (!uci.get('airoha_hwqos', 'main'))
+			uci.add('airoha_hwqos', 'hwqos', 'main');
 
 		var setVal = function(opt, val) {
 			var el = document.getElementById('widget.cbid.airoha_hwqos.main.' + opt);
@@ -720,8 +732,31 @@ return view.extend({
 			setVal('prio5_dport', tokens.join(' '));
 		}
 
-		ui.addNotification(null, E('p', {},
-			_('已填入「%s」推荐权重与参数（你的自定义设备与端口均已保留），请点击底部「保存并应用」即时生效。').format(p.label)), 'info');
+		var isEnabled = (uci.get('airoha_hwqos', 'main', 'enabled') === '1');
+		return uci.save().then(function() {
+			return uci.apply();
+		}).catch(function() {
+			/* 继续执行热重载或刷新状态 */
+		}).then(function() {
+			if (isEnabled)
+				return fs.exec(HELPER, ['reload']);
+			return { code: 0, stdout: '' };
+		}).then(function(res) {
+			if (isEnabled && res && res.code !== 0) {
+				var errMsg = ((res.stdout || res.stderr) || '').trim();
+				ui.addNotification(null, E('p', {},
+					_('已保存预设「%s」，但硬件重载未就绪：%s').format(p.label, errMsg || ('exit ' + res.code))), 'warning');
+			} else if (isEnabled) {
+				ui.addNotification(null, E('p', {},
+					_('已一键切换并即时热生效「%s」（你的自定义设备与端口均已保留）。').format(p.label)), 'info');
+			} else {
+				ui.addNotification(null, E('p', {},
+					_('已保存预设「%s」（当前硬件 QoS 处于关闭状态，开启后即按此预设运行）。').format(p.label)), 'info');
+			}
+			return self.handleRefreshAll();
+		}).catch(function(err) {
+			ui.addNotification(null, E('p', {}, _('应用预设失败: %s').format(err.message)), 'danger');
+		});
 	},
 
 	handleQuickToggle: function(turnOn) {
