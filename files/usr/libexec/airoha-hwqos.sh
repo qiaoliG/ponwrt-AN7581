@@ -11,6 +11,7 @@
 TABLE="airoha_hwqos"
 LOCK="/var/lock/airoha-hwqos.lock"
 VLAN_STATE="/var/run/airoha-hwqos.vlan_restore"
+APPLIED_STATE="/var/run/airoha-hwqos.applied"
 LOGFILE="/var/log/airoha-hwqos.log"
 LEGACY_QUANTA="4000 1000 1500 1500 2000 3000"
 DEFAULT_QUANTA="2000 600 1500 3000 2000 4500"
@@ -323,13 +324,15 @@ do_stop() {
 			tc qdisc del dev "$d" root 2>/dev/null || true
 	done
 	restore_vlan_egress_qos
+	rm -f "$APPLIED_STATE"
 	log "stopped ($dev root qdisc, VLAN sync and nft table removed)"
 }
 
 do_start() {
+	local force_apply="${1:-0}"
 	local enabled up dev ch f0 minor q_raw q
 	local p7_raw p5_raw p3_raw p1_raw hip_raw hmac_raw bip_raw bmac_raw cs1 ele_mb ele_proto
-	local blocked_sp p7 p5 p1 hip hmac bip bmac
+	local blocked_sp p7 p5 p1 hip hmac bip bmac sig old_sig
 
 	config_load airoha_hwqos
 	config_get_bool enabled main enabled 0
@@ -383,6 +386,17 @@ do_start() {
 	bip=$(sanitize_ipv4_set "$bip_raw")
 	bmac=$(sanitize_mac_set "$bmac_raw")
 
+	# 配置指纹幂等去重：避免 uci.apply(procd trigger) + 前端显式 reload 引发 1 秒内双次删建 qdisc 与计数器归零
+	sig="${dev}|${ch}|${up}|${q}|${p7}|${p5}|${p1}|${hip}|${hmac}|${bip}|${bmac}|${cs1}|${ele_mb}|${ele_proto}"
+	if [ "$force_apply" != "1" ] && [ -r "$APPLIED_STATE" ]; then
+		read -r old_sig < "$APPLIED_STATE" 2>/dev/null || old_sig=""
+		if [ "$old_sig" = "$sig" ] && \
+		   tc qdisc show dev "$dev" 2>/dev/null | grep -qE '^qdisc htb 10: .*offloaded' && \
+		   nft list table inet "$TABLE" >/dev/null 2>&1; then
+			return 0
+		fi
+	fi
+
 	modprobe sch_htb 2>/dev/null || true
 	modprobe sch_ets 2>/dev/null || true
 	tc qdisc del dev "$dev" root 2>/dev/null || true
@@ -403,6 +417,7 @@ do_start() {
 	nft_apply "$up" "$p7" "$p5" "$p1" "$hip" "$hmac" "$bip" "$bmac" "$cs1" "$ele_mb" "$ele_proto" || {
 		log "nft classify table failed"; do_stop; return 1
 	}
+	printf '%s\n' "$sig" > "$APPLIED_STATE" 2>/dev/null || true
 	log "started: dev=$dev channel=$ch rate=${up}mbit quanta=[$q] elephant_demote=${ele_mb}MiB(${ele_proto})"
 }
 
@@ -560,46 +575,69 @@ do_status_json() {
 				q7p+0, q7b+0, q7ov_p+0, q5p+0, q5b+0, q3p+0, q3b+0, q1p+0, q1b+0, ele_p+0, ele_b+0
 		}')
 
-	if [ -r /sys/kernel/debug/ppe/entries ]; then
+	# 使用轻量 /sys/kernel/debug/ppe/bind（仅遍历已绑定流，避免全表扫描 /entries 引发百毫秒级开销）
+	if [ -r /sys/kernel/debug/ppe/bind ]; then
+		ppe_bnd=$(awk '/^[0-9a-fA-F]+ / { b++ } END { print b+0 }' /sys/kernel/debug/ppe/bind 2>/dev/null || echo 0)
+		ppe_tot="$ppe_bnd"
+	elif [ -r /sys/kernel/debug/ppe/entries ]; then
 		set -- $(awk '/^[0-9a-fA-F]+ / { t++; if ($2 == "BND") b++ } END { printf "%d %d\n", b+0, t+0 }' /sys/kernel/debug/ppe/entries 2>/dev/null)
 		ppe_bnd="${1:-0}"
 		ppe_tot="${2:-0}"
 	fi
 
-	# 收集在线 LAN 设备供前端下拉快选（零阻塞读取 dhcp.leases 与 ARP/neigh）
-	lan_hosts_json=$(
-		{
-			[ -r /tmp/dhcp.leases ] && awk '{ printf "LEASE %s %s %s\n", tolower($2), $3, $4 }' /tmp/dhcp.leases 2>/dev/null
-			ip -4 neigh show dev br-lan 2>/dev/null | awk '/lladdr/ && $NF != "FAILED" { for(i=1;i<=NF;i++) if($i=="lladdr") printf "ARP %s %s *\n", tolower($(i+1)), $1 }'
-		} | awk '
+	# 单次收集在线 LAN 设备与 IP->MAC 映射（消除重复调用 ip neigh）
+	local neigh_raw="" leases_raw="" ip_mac_map=""
+	[ -r /tmp/dhcp.leases ] && leases_raw="$(cat /tmp/dhcp.leases 2>/dev/null || true)"
+	neigh_raw="$(ip -4 neigh show dev br-lan 2>/dev/null || true)"
+	lan_hosts_json=$(awk -v leases="$leases_raw" -v neigh="$neigh_raw" '
 		function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return s }
-		$2 ~ /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/ && $3 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {
-			mac = $2; ip = $3; nm = ($4 != "*" && $4 != "") ? $4 : ""
-			if (!(mac in seen)) { order[++n] = mac; seen[mac] = 1 }
-			ips[mac] = ip
-			if (nm != "" && !(mac in names)) names[mac] = nm
-		}
-		END {
+		BEGIN {
+			nl = split(leases, ll, "\n")
+			for (i = 1; i <= nl; i++) {
+				if (split(ll[i], a, " ") >= 4) {
+					mac = tolower(a[2]); ip = a[3]; nm = (a[4] != "*" && a[4] != "") ? a[4] : ""
+					if (mac ~ /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/ && ip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+						if (!(mac in seen)) { order[++n] = mac; seen[mac] = 1 }
+						ips[mac] = ip
+						if (nm != "") names[mac] = nm
+					}
+				}
+			}
+			nn = split(neigh, nl2, "\n")
+			for (i = 1; i <= nn; i++) {
+				nf = split(nl2[i], a, " ")
+				if (nf < 4 || a[nf] == "FAILED") continue
+				ip = a[1]; mac = ""
+				for (j = 2; j < nf; j++) if (a[j] == "lladdr") { mac = tolower(a[j+1]); break }
+				if (mac ~ /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/ && ip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+					if (!(mac in seen)) { order[++n] = mac; seen[mac] = 1 }
+					ips[mac] = ip
+				}
+			}
 			printf "["
 			for (i = 1; i <= n && i <= 64; i++) {
 				m = order[i]
 				printf "%s{\"ip\":\"%s\",\"mac\":\"%s\",\"name\":\"%s\"}", (i > 1 ? "," : ""), esc(ips[m]), esc(m), esc(names[m])
 			}
 			printf "]"
-		}' 2>/dev/null
-	)
+		}' 2>/dev/null)
 	[ -n "$lan_hosts_json" ] || lan_hosts_json="[]"
 
-	# 有界采样前 450 条活跃 conntrack 连接并推导其硬件队列归属（严格对齐实际 nft 规则与 MAC/IP 主机列表），耗时 < 10ms
+	# 有界采样前 300 条活跃 conntrack 连接并推导其硬件队列归属（复用内存中的 leases/neigh，零额外子进程）
 	if [ -r /proc/net/nf_conntrack ]; then
-		local ip_mac_map=""
-		ip_mac_map=$(
-			{
-				[ -r /tmp/dhcp.leases ] && awk '{ printf "%s %s\n", $3, tolower($2) }' /tmp/dhcp.leases 2>/dev/null
-				ip -4 neigh show dev br-lan 2>/dev/null | awk '/lladdr/ && $NF != "FAILED" { for(i=1;i<=NF;i++) if($i=="lladdr") printf "%s %s\n", $1, tolower($(i+1)) }'
-			} 2>/dev/null
-		)
-		top_flows_json=$(head -n 450 /proc/net/nf_conntrack 2>/dev/null | awk \
+		ip_mac_map=$(awk -v leases="$leases_raw" -v neigh="$neigh_raw" '
+			BEGIN {
+				nl = split(leases, ll, "\n")
+				for (i = 1; i <= nl; i++) if (split(ll[i], a, " ") >= 3) printf "%s %s\n", a[3], tolower(a[2])
+				nn = split(neigh, nl2, "\n")
+				for (i = 1; i <= nn; i++) {
+					nf = split(nl2[i], a, " ")
+					if (nf >= 4 && a[nf] != "FAILED") {
+						for (j = 2; j < nf; j++) if (a[j] == "lladdr") { printf "%s %s\n", a[1], tolower(a[j+1]); break }
+					}
+				}
+			}' 2>/dev/null)
+		top_flows_json=$(head -n 300 /proc/net/nf_conntrack 2>/dev/null | awk \
 			-v p7="$p7_cfg" -v p5="$p5_cfg $p3_cfg" -v p1="$p1_cfg" \
 			-v hip="$hip_cfg" -v bip="$bip_cfg" -v hmac="$hmac_cfg" -v bmac="$bmac_cfg" \
 			-v ipmac="$ip_mac_map" -v ele_mb="${ele_mb:-8}" -v ele_proto="$ele_proto" '
@@ -710,7 +748,8 @@ case "$1" in
 		exec 9>"$LOCK"
 		flock 9
 		case "$1" in
-			start|reload|restart) do_start ;;
+			start|reload) do_start 0 ;;
+			restart) do_start 1 ;;
 			stop) do_stop ;;
 		esac
 		;;

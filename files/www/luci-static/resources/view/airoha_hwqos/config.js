@@ -397,7 +397,7 @@ return view.extend({
 						'class': 'cbi-button cbi-button-neutral',
 						'id': 'hwqos-btn-autopoll',
 						'click': ui.createHandlerFn(this, 'handleTogglePoll')
-					}, this.autoPollEnabled ? _('⏱ 自动刷新: 3s') : _('⏸ 已暂停自动刷新')),
+					}, this.autoPollEnabled ? _('⏱ 自动刷新: 5s') : _('⏸ 已暂停自动刷新')),
 					E('button', {
 						'class': 'cbi-button cbi-button-action',
 						'id': 'hwqos-btn-refresh',
@@ -642,7 +642,7 @@ return view.extend({
 		this.autoPollEnabled = !this.autoPollEnabled;
 		var btn = document.getElementById('hwqos-btn-autopoll');
 		if (btn)
-			btn.textContent = this.autoPollEnabled ? _('⏱ 自动刷新: 3s') : _('⏸ 已暂停自动刷新');
+			btn.textContent = this.autoPollEnabled ? _('⏱ 自动刷新: 5s') : _('⏸ 已暂停自动刷新');
 	},
 
 	handleShowDiag: function() {
@@ -826,14 +826,14 @@ return view.extend({
 		if (!uci.get('airoha_hwqos', 'main'))
 			uci.add('airoha_hwqos', 'hwqos', 'main');
 
-		/* 仅在当前页面打开且浏览器标签页可见时轻量刷新，关闭网页或切后台 0% CPU 开销 */
+		/* 仅在当前页面打开且浏览器标签页可见时按 5s 轻量刷新，关闭网页或切后台 0% CPU 开销 */
 		poll.add(function() {
 			if (!self.autoPollEnabled)
 				return Promise.resolve();
 			if (typeof document !== 'undefined' && document.visibilityState !== 'visible')
 				return Promise.resolve();
 			return self.refreshCardDom();
-		}, 3);
+		}, 5);
 
 		m = new form.Map('airoha_hwqos', _('原生硬件级 QoS (Airoha QDMA + PPE)'),
 			_('基于 Linux 主线 HTB + ETS 硬件卸载与 Flowtable 优先级透传（补丁 708 + 999-05），通用于全部 AN7581 / AN7583 PON 机型。零私有内核模块、零后台常驻进程、下行 2.5G 线速零损，统一调度 PPE 硬转发流与 Honk 透明代理流量。'));
