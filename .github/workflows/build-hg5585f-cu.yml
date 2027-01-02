@@ -144,9 +144,6 @@ jobs:
             \( -name "*-sysupgrade.itb" -o -name "*-recovery.itb" -o -name "*.manifest" \) \
             -exec cp {} output/ \;
           cd output
-          for file in *; do
-            [ -f "$file" ] && sha256sum "$file" > "${file}.sha256"
-          done
           sha256sum *.itb *.manifest 2>/dev/null > sha256sums.txt || true
           ls -lh
 

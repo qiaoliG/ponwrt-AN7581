@@ -121,8 +121,9 @@ git push origin hg5585f-cu
 注意手动运行时选择 `hg5585f-cu` 分支。
 
 产物在 Actions Artifacts `PonWrt-HG5585F-CU-clean-firmware` 中（含
-sysupgrade/recovery itb、manifest、sha256），并发布到 GitHub Releases，
+sysupgrade/recovery itb、manifest、`sha256sums.txt`），并发布到 GitHub Releases，
 标签形如 `hg5585f-cu-v<run_number>-<run_attempt>`（如 `hg5585f-cu-v3-1`）。
+逐文件的 `.itb.sha256` / `.manifest.sha256` 不再生成（校验值统一在 `sha256sums.txt`）。
 
 本地预演清理可执行（离线/不想联网克隆 wechatpush 时加 `HG5585F_CU_SKIP_WECHATPUSH=1`）：
 
