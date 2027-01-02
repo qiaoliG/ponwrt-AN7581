@@ -86,6 +86,9 @@ git push origin hg5585f-cu
    则完全保留用户配置（跨升级不再被覆盖）。
 5. 默认 LAN 地址设为 `192.168.0.1/24`（与 `config_generate` 生成的
    `192.168.1.1/24` 格式一致；仅当仍为出厂默认 `192.168.1.1` 时生效）。
+   同时 `99-custom-settings` 第 1.1 段把 `firewall.@defaults[0].fullcone` 由上游
+   默认的 `'0'` 改为 `'1'`，即默认开启 FullCone NAT（与 `flow_offloading_hw='1'`
+   同时生效，与实机配置一致）。
 6. 由上游配置生成 `.build/hg5585f-cu.config` 与 `.build/release.config`：
    - 设备只保留 `fiberhome_hg5585f-cu`；
    - 关闭 Honk 专用内核 BTF/eBPF/KPROBES 选项与代理专用 kmod；

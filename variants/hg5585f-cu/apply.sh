@@ -171,10 +171,11 @@ if "# 0. 默认 LAN 地址设为 192.168.0.1" not in read_text(root / f):
         "fi\n\n"
         "# 1. 基础网络调优")
 
-# 1.1 firewall defaults: remove honk_ppe_gate include
+# 1.1 firewall defaults: keep FullCone NAT enabled (matches the reference device),
+#     drop the honk_ppe_gate include.
 sub(f,
     "# 1.1 默认全开启 Firewall4 硬件流卸载、关闭 FullCone 与原生 mtu_fix，并接入 Honk/PPE 精确门控",
-    "# 1.1 默认全开启 Firewall4 硬件流卸载、关闭 FullCone 与原生 mtu_fix")
+    "# 1.1 默认开启 Firewall4 硬件流卸载与 FullCone NAT（关闭原生 mtu_fix）")
 
 sub(f,
     "set firewall.@defaults[0].fullcone='0'\n"
@@ -184,7 +185,7 @@ sub(f,
     "set firewall.honk_ppe_gate.fw4_compatible='1'\n"
     "set firewall.honk_ppe_gate.enabled='1'\n"
     "commit firewall",
-    "set firewall.@defaults[0].fullcone='0'\n"
+    "set firewall.@defaults[0].fullcone='1'\n"
     "commit firewall")
 
 if "delete firewall.honk_ppe_gate" not in read_text(root / f):
