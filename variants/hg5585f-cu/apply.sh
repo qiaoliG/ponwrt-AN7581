@@ -244,6 +244,15 @@ sub(f,
     'for path in "/usr/bin/honk" "/usr/bin/honk-core" "/etc/honk" "/etc/config/honk" "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" "/etc/tailscale" "/etc/nftables.d/30-sidestore.nft" "/etc/awavenue-whitelist.txt" "/etc/awavenue-ads.disabled" "/etc/dnsmasq.d/90-awavenue-ads.conf"; do',
     'for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt"; do')
 
+# 9b. Drop stale self-preserved script entries written by older backup scripts
+#     (keeps upgraded devices from overwriting the new firmware's PON scripts)
+if "# 9b. 清理 sysupgrade.conf 中旧版脚本自保留条目" not in read_text(root / f):
+    sub(f,
+        'for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt"; do\n',
+        "# 9b. 清理 sysupgrade.conf 中旧版脚本自保留条目（脚本随固件更新，仅保留数据文件）\n"
+        "sed -i '/^\\/usr\\/sbin\\/backup-fiberhome-pon\\.sh$/d; /^\\/usr\\/sbin\\/restore-fiberhome-pon\\.sh$/d' \"$SYSUPGRADE_CONF\" 2>/dev/null || true\n"
+        'for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt"; do\n')
+
 # 8. dnsmasq default syslog logging + no /root/.wgetrc hsts override (variant:
 #    dnsmasq logs stay useful for troubleshooting; wget-ssl is not installed)
 sub(f,
@@ -281,17 +290,21 @@ if "# 17. 轻量 DNS 去广告" in t:
     p.write_text(t2, encoding="utf-8", newline="")
 
 # 15b. Keep Dropbear bound to lan (default config already ships
-#      DirectInterface='lan'; restore it on devices where an old build removed it)
+#      _direct='1' + DirectInterface='lan'; restore them on devices where an
+#      old build removed both, so LuCI's "Bind to Interface" switch matches)
 t = read_text(p)
 if "# 15b. 绑定 Dropbear 到 lan" not in t:
     idx = t.rfind("\nexit 0")
     if idx == -1:
         raise SystemExit("[ERROR] exit 0 anchor missing in 99-custom-settings")
     t = t[:idx] + (
-        "\n# 15b. 绑定 Dropbear 到 lan（默认配置已含 DirectInterface='lan'，升级设备若被删则补回）\n"
-        "if uci -q get dropbear.main >/dev/null 2>&1 && [ -z \"$(uci -q get dropbear.main.DirectInterface)\" ]; then\n"
-        "    uci -q set dropbear.main.DirectInterface='lan'\n"
-        "    uci -q commit dropbear\n"
+        "\n# 15b. 绑定 Dropbear 到 lan（默认配置已含 _direct='1' 与 DirectInterface='lan'，升级设备若被删则补回）\n"
+        "if uci -q get dropbear.main >/dev/null 2>&1; then\n"
+        "    if [ -z \"$(uci -q get dropbear.main.DirectInterface)\" ] || [ \"$(uci -q get dropbear.main._direct)\" != \"1\" ]; then\n"
+        "        uci -q set dropbear.main.DirectInterface='lan'\n"
+        "        uci -q set dropbear.main._direct='1'\n"
+        "        uci -q commit dropbear\n"
+        "    fi\n"
         "fi\n"
     ) + t[idx:]
     p.write_text(t, encoding="utf-8", newline="")
@@ -374,6 +387,12 @@ if "umask 077" not in read_text(root / f_bak):
 sub(f_bak,
     'INFO\n\n# 将烽火配置文件写入 sysupgrade.conf',
     'INFO\nchmod 600 "$INFO_FILE"\n\n# 将烽火配置文件写入 sysupgrade.conf')
+# Only keep the data files across upgrades; the scripts themselves belong to
+# the firmware and must be updated by the new image (keeping old copies in
+# sysupgrade.conf would overwrite the new firmware's scripts after upgrade).
+sub(f_bak,
+    'for path in "$PON_CONF" "$BACKUP_FILE" "$INFO_FILE" "/usr/sbin/backup-fiberhome-pon.sh" "/usr/sbin/restore-fiberhome-pon.sh"; do',
+    'for path in "$PON_CONF" "$BACKUP_FILE" "$INFO_FILE"; do')
 
 # 50-fw4-bridge-reload: skip when firewall is disabled / flow offloading is off,
 # and detach stdin/stdout/stderr like fw4-offload-check.sh does.
@@ -443,6 +462,10 @@ OVERRIDES = {
     "CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG": "y",
     "CONFIG_PKG_FORTIFY_SOURCE_1": "n",
     "CONFIG_PKG_FORTIFY_SOURCE_2": "y",
+    # Full ASLR PIE for every package (REGULAR only covers packages that opt in
+    # via PKG_ASLR_PIE_REGULAR:=1; packages can still opt out with PKG_ASLR_PIE:=0)
+    "CONFIG_PKG_ASLR_PIE_REGULAR": "n",
+    "CONFIG_PKG_ASLR_PIE_ALL": "y",
 }
 REMOVED_KERNEL_OPTS = {
     "CONFIG_KERNEL_DEBUG_INFO", "CONFIG_KERNEL_DEBUG_INFO_BTF",

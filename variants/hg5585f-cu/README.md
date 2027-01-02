@@ -48,7 +48,10 @@ git push origin hg5585f-cu
    脚本中的 Honk / Lucky / AWAvenue / Tailscale / SideStore 配置与引用；
    主题默认改为 Bootstrap（保留 LxinWrt 可选，删除 Vantage/Argon 主题项）；
    移除 `log-facility=/dev/null` 与 `/root/.wgetrc`（恢复 dnsmasq 默认 syslog 日志）；
-   移除 Dropbear 的 `DirectInterface` 删除段并兜底绑定 `lan`。
+   移除 Dropbear 的 `DirectInterface` 删除段并兜底恢复 `DirectInterface='lan'` 与
+   `_direct='1'`（与默认配置及 LuCI 开关一致）；`backup-fiberhome-pon.sh`
+   不再把脚本自身写入 `sysupgrade.conf`（仅保留三个数据文件），并在
+   `99-custom-settings` 中清理旧版本残留的脚本条目。
 5. 默认 LAN 地址设为 `192.168.0.1/24`（与 `config_generate` 生成的
    `192.168.1.1/24` 格式一致；仅当仍为出厂默认 `192.168.1.1` 时生效）。
 6. 由上游配置生成 `.build/hg5585f-cu.config` 与 `.build/release.config`：
@@ -62,9 +65,13 @@ git push origin hg5585f-cu
      wechatpush）、`luci-app-diskman` 及其自动依赖、`kmod-crypto-des`、
      `kmod-crypto-user`、`kmod-mtd-rw`、`dnsmasq_full_tftp`、`dnsmasq_full_auth`；
    - 加固覆盖：内核/用户态强栈保护（`KERNEL_CC_STACKPROTECTOR_STRONG` /
-     `PKG_CC_STACKPROTECTOR_STRONG`）、`FORTIFY_SOURCE=2`、Dropbear 关闭
+     `PKG_CC_STACKPROTECTOR_STRONG`）、`FORTIFY_SOURCE=2`、全量 PIE
+     （`PKG_ASLR_PIE_ALL`，由 `PKG_ASLR_PIE_REGULAR` 切换）、Dropbear 关闭
      `LEGACY_COMPAT`/`SVR_AGENTFWD`/`SVR_REMOTETCPFWD`、`AUTH_TIMEOUT=60`、
-     `MAX_AUTH_TRIES=3`。
+     `MAX_AUTH_TRIES=3`；
+   - 保留 Rust 预编译工具链（`RUST_TOOLCHAINOPTS`/`RUST_TOOLCHAIN_PREBUILT`）：
+     `airoha-pond`、`airoha-ponctl` 依赖 `libstd-rust`，目标 libstd 由
+     `package/libs/libstd-rust` 用预编译 rustc 构建，关闭会导致 PON 守护进程无法安装。
 7. 追加本变体额外插件（见下节）。
 8. 拉取 `tty228/luci-app-wechatpush` 固定提交
    `e7d4d49b14f3755039cc236130afa7cfc65b1e09`（3.6.13）到 `package/`，并在
@@ -102,7 +109,12 @@ git push origin hg5585f-cu
     并把后台子 shell 的 stdin/stdout/stderr 重定向到 `/dev/null`。
 12. CI：所有 Action 固定到 commit SHA；缓存拆分为 ccache（按 run 轮转、始终恢复
     最新）与宿主工具链（key 由 `tools/**`、`include/**`、`Makefile`、`rules.mk`、
-    `Config.in` 内容哈希决定），不再使用会永远失配的 `github.sha` 精确 key。
+    `Config.in` 内容哈希决定），不再使用会永远失配的 `github.sha` 精确 key；
+    `make defconfig` 后自动校验最终 `.config`（被移除包不得被依赖重新拉起、
+    加固覆盖项仍生效），编译后校验 manifest（`luci-app-wechatpush` 与 5 个设备
+    专属包齐全、已移除包不在）及 per-device rootfs 中 `ttyd`、`packet_steering`、
+    `airoha-irq-affinity`、`ponwrt-net-tune` 无 `/etc/rc.d/S*` 链接，失败即阻断
+    产物上传/发布。
 
 ## 额外插件
 

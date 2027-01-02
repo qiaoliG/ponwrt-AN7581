@@ -115,6 +115,60 @@ jobs:
           printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> .config
           make defconfig
 
+      - name: Verify final build config
+        run: |
+          set -euo pipefail
+          fail=0
+          echo "== Removed packages must stay disabled after make defconfig =="
+          for pkg in \
+            honk luci-app-honk luci-i18n-honk-zh-cn luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn \
+            lucky luci-app-lucky luci-i18n-lucky-zh-cn \
+            tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
+            luci-theme-argon luci-app-argon-config luci-i18n-argon-config-zh-cn \
+            luci-theme-footstrap luci-theme-maofan luci-app-maofan maofan-data maofan-stun \
+            ethtool msd_lite luci-app-msd_lite luci-i18n-msd_lite-zh-cn \
+            yq wget-ssl luci-app-diskman luci-i18n-diskman-zh-cn \
+            kmod-crypto-des kmod-crypto-user kmod-mtd-rw \
+            dnsmasq_full_tftp dnsmasq_full_auth; do
+            if grep -qE "^CONFIG_PACKAGE_${pkg}=[ym]$" .config; then
+              echo "::error::removed package re-enabled in .config: CONFIG_PACKAGE_${pkg}"
+              fail=1
+            fi
+          done
+
+          echo "== Hardening overrides must still be effective =="
+          check_cfg() {
+            local sym="$1" want="$2"
+            if [ "$want" = "n" ]; then
+              if grep -qE "^${sym}=[ym]$" .config; then
+                echo "::error::${sym} should be disabled"; fail=1
+              fi
+            elif ! grep -qx "${sym}=${want}" .config; then
+              echo "::error::${sym} expected '${want}', got: $(grep -E "^${sym}=" .config || echo '<missing>')"
+              fail=1
+            fi
+          }
+          check_cfg CONFIG_DROPBEAR_LEGACY_COMPAT n
+          check_cfg CONFIG_DROPBEAR_SVR_AGENTFWD n
+          check_cfg CONFIG_DROPBEAR_SVR_REMOTETCPFWD n
+          check_cfg CONFIG_DROPBEAR_AUTH_TIMEOUT 60
+          check_cfg CONFIG_DROPBEAR_MAX_AUTH_TRIES 3
+          check_cfg CONFIG_PKG_CC_STACKPROTECTOR_STRONG y
+          check_cfg CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG y
+          check_cfg CONFIG_PKG_FORTIFY_SOURCE_2 y
+          check_cfg CONFIG_PKG_ASLR_PIE_ALL y
+          check_cfg CONFIG_PKG_ASLR_PIE_REGULAR n
+          check_cfg CONFIG_PACKAGE_luci-theme-bootstrap y
+          check_cfg CONFIG_PACKAGE_luci-theme-lxinwrt y
+          check_cfg CONFIG_PACKAGE_ethtool-full y
+          check_cfg CONFIG_PACKAGE_luci-app-wechatpush y
+
+          if [ "$fail" -ne 0 ]; then
+            echo "Final config sanity check FAILED"
+            exit 1
+          fi
+          echo "Final config sanity check passed"
+
       - name: Download package sources
         run: make download -j"$(nproc)"
 
@@ -136,6 +190,55 @@ jobs:
             staging_dir/host*
             staging_dir/tool*
           key: ${{ env.BUILD_CACHE_PREFIX }}-host-${{ hashFiles('tools/**', 'include/**', 'Makefile', 'rules.mk', 'Config.in') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Sanity check manifest and rootfs
+        run: |
+          set -euo pipefail
+          fail=0
+          manifest=$(ls bin/targets/airoha/an7581/*.manifest | head -n1)
+          echo "== Manifest: $manifest ($(wc -l < "$manifest") packages) =="
+          for pkg in luci-app-wechatpush airoha-en7581-mt7916-npu-firmware block-mount fitblk fit-check-sign kmod-airoha-paged-bosa; do
+            if grep -q "^${pkg} - " "$manifest"; then
+              echo "  OK present: $pkg"
+            else
+              echo "::error::required package missing from manifest: $pkg"
+              fail=1
+            fi
+          done
+          for pkg in ethtool luci-theme-argon luci-theme-footstrap luci-theme-maofan msd_lite luci-app-msd_lite yq wget-ssl luci-app-diskman kmod-crypto-des kmod-crypto-user kmod-mtd-rw luci-app-honk luci-app-lucky luci-app-tailscale-community; do
+            if grep -q "^${pkg} - " "$manifest"; then
+              echo "::error::removed package still present in manifest: $pkg"
+              fail=1
+            fi
+          done
+
+          rel=$(find build_dir -path '*/target-dir-*/etc/openwrt_release' -print -quit)
+          if [ -z "$rel" ]; then
+            echo "::error::per-device rootfs (target-dir-*/etc/openwrt_release) not found"
+            fail=1
+          else
+            rootfs=$(dirname "$(dirname "$rel")")
+            echo "== Per-device rootfs: $rootfs =="
+            for svc in ttyd packet_steering airoha-irq-affinity ponwrt-net-tune; do
+              if [ ! -f "$rootfs/etc/init.d/$svc" ]; then
+                echo "::warning::init script not installed, skip rc.d check: $svc"
+                continue
+              fi
+              links=$(find "$rootfs/etc/rc.d" -maxdepth 1 -name "S*${svc}" -print 2>/dev/null || true)
+              if [ -n "$links" ]; then
+                echo "::error::service $svc must not be enabled in image: $links"
+                fail=1
+              else
+                echo "  OK disabled: $svc"
+              fi
+            done
+          fi
+
+          if [ "$fail" -ne 0 ]; then
+            echo "Manifest/rootfs sanity check FAILED"
+            exit 1
+          fi
+          echo "Manifest/rootfs sanity check passed"
 
       - name: Organize output files
         id: organize
