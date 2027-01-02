@@ -138,11 +138,21 @@ jobs:
           key: ${{ env.BUILD_CACHE_PREFIX }}-host-${{ hashFiles('tools/**', 'include/**', 'Makefile', 'rules.mk', 'Config.in') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Organize output files
+        id: organize
         run: |
+          STAMP=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M)
+          HUMAN=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')
+          echo "stamp=$STAMP" >> "$GITHUB_OUTPUT"
+          echo "human=$HUMAN" >> "$GITHUB_OUTPUT"
           mkdir -p output
-          find bin/targets/airoha/an7581/ -maxdepth 1 -type f \
-            \( -name "*-sysupgrade.itb" -o -name "*-recovery.itb" -o -name "*.manifest" \) \
-            -exec cp {} output/ \;
+          cp bin/targets/airoha/an7581/*.manifest output/
+          for kind in squashfs-sysupgrade initramfs-recovery; do
+            for src in bin/targets/airoha/an7581/*-${kind}.itb; do
+              [ -f "$src" ] || continue
+              base=$(basename "$src")
+              cp "$src" "output/${base%-${kind}.itb}-${STAMP}-${kind}.itb"
+            done
+          done
           cd output
           sha256sum *.itb *.manifest 2>/dev/null > sha256sums.txt || true
           ls -lh
@@ -160,7 +170,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: hg5585f-cu-v${{ github.run_number }}-${{ github.run_attempt }}
-          name: PonWrt HG5585F-CU 联通版 精简固件 (run ${{ github.run_number }})
+          tag_name: hg5585f-cu-v${{ github.run_number }}-${{ github.run_attempt }}-${{ steps.organize.outputs.stamp }}
+          name: PonWrt HG5585F-CU 联通版 精简固件 (run ${{ github.run_number }} · ${{ steps.organize.outputs.human }})
           generate_release_notes: true
           files: output/*

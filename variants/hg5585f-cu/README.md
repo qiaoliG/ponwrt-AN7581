@@ -122,7 +122,9 @@ git push origin hg5585f-cu
 
 产物在 Actions Artifacts `PonWrt-HG5585F-CU-clean-firmware` 中（含
 sysupgrade/recovery itb、manifest、`sha256sums.txt`），并发布到 GitHub Releases，
-标签形如 `hg5585f-cu-v<run_number>-<run_attempt>`（如 `hg5585f-cu-v3-1`）。
+标签形如 `hg5585f-cu-v<run_number>-<run_attempt>-<YYYYMMDD-HHMM>`（如 `hg5585f-cu-v12-1-20270102-1655`），
+其中日期时间为北京时间；固件文件名同样在 `-squashfs-sysupgrade.itb` / `-initramfs-recovery.itb` 前插入
+`-<YYYYMMDD-HHMM>`（如 `ponwrt-airoha-an7581-fiberhome_hg5585f-cu-20270102-1655-squashfs-sysupgrade.itb`）。
 逐文件的 `.itb.sha256` / `.manifest.sha256` 不再生成（校验值统一在 `sha256sums.txt`）。
 
 本地预演清理可执行（离线/不想联网克隆 wechatpush 时加 `HG5585F_CU_SKIP_WECHATPUSH=1`）：
