@@ -162,6 +162,7 @@ jobs:
           check_cfg CONFIG_PACKAGE_luci-theme-lxinwrt y
           check_cfg CONFIG_PACKAGE_ethtool-full y
           check_cfg CONFIG_PACKAGE_luci-app-wechatpush y
+          check_cfg CONFIG_PACKAGE_kmod-usb-ledtrig-usbport y
 
           if [ "$fail" -ne 0 ]; then
             echo "Final config sanity check FAILED"
@@ -197,7 +198,7 @@ jobs:
           fail=0
           manifest=$(ls bin/targets/airoha/an7581/*.manifest | head -n1)
           echo "== Manifest: $manifest ($(wc -l < "$manifest") packages) =="
-          for pkg in luci-app-wechatpush airoha-en7581-mt7916-npu-firmware block-mount fitblk fit-check-sign kmod-airoha-paged-bosa; do
+          for pkg in luci-app-wechatpush kmod-usb-ledtrig-usbport airoha-en7581-mt7916-npu-firmware block-mount fitblk fit-check-sign kmod-airoha-paged-bosa; do
             if grep -q "^${pkg} - " "$manifest"; then
               echo "  OK present: $pkg"
             else

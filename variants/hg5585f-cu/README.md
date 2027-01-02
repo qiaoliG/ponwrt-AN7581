@@ -80,7 +80,12 @@ git push origin hg5585f-cu
      `MAX_AUTH_TRIES=3`；
    - 保留 Rust 预编译工具链（`RUST_TOOLCHAINOPTS`/`RUST_TOOLCHAIN_PREBUILT`）：
      `airoha-pond`、`airoha-ponctl` 依赖 `libstd-rust`，目标 libstd 由
-     `package/libs/libstd-rust` 用预编译 rustc 构建，关闭会导致 PON 守护进程无法安装。
+     `package/libs/libstd-rust` 用预编译 rustc 构建，关闭会导致 PON 守护进程无法安装；
+   - 启用 `kmod-usb-ledtrig-usbport=y`（内核 `CONFIG_USB_LEDS_TRIGGER_USBPORT`，
+     `drivers/usb/core/ledtrig-usbport.ko`；本树内核仍是旧位置/旧符号名，包名不是
+     `kmod-ledtrig-usbport`）：`01_leds` 给 USB 1/USB 2 LED 设了 `usbport` 触发器，
+     而上游 `configs/an7581.config` 只有 `=m`（只编译不装入镜像），导致启动日志
+     `Skipping trigger 'usbport' for led 'USB 1'/'USB 2' due to missing kernel module`。
 7. 追加本变体额外插件（见下节）。
 8. 拉取 `tty228/luci-app-wechatpush` 固定提交
    `e7d4d49b14f3755039cc236130afa7cfc65b1e09`（3.6.13）到 `package/`，并在
