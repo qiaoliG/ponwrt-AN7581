@@ -41,18 +41,29 @@ Fix five bugs in airoha_wed.c across L1 SER and L2 full reset:
  
  	airoha_wed_info(dev, "stop: completed\n");
  }
-@@ -636,6 +633,10 @@
+@@ -636,6 +633,11 @@
  
  	mtk_wed_stop(dev);
  
 +	wlan_w32(dev, dev->wlan.wpdma_mask, 0);
 +	wed_w32(dev, MTK_WED_INT_MASK, 0);
 +	wed_w32(dev, MTK_WED_WPDMA_INT_MASK, 0);
++	wed_w32(dev, MTK_WED_PCIE_INT_CTRL, 0);
 +
  	wed_clr(dev, MTK_WED_CTRL,
  		MTK_WED_CTRL_WDMA_INT_AGENT_EN |
  		MTK_WED_CTRL_WPDMA_INT_AGENT_EN |
-@@ -847,9 +848,10 @@
+@@ -837,51 +839,33 @@
+ static void
+ mtk_wed_reset_dma(struct mtk_wed_device *dev)
+ {
+-	bool busy = false;
+ 	u32 val;
+ 	int i;
+ 
+ 	airoha_wed_info(dev, "reset_dma: start init_done=%d running=%d wed_glo=%08x wpdma_glo=%08x wdma_glo=%08x\n",
+ 			dev->init_done, dev->running,
+ 			wed_r32(dev, MTK_WED_GLO_CFG),
  			wed_r32(dev, MTK_WED_WPDMA_GLO_CFG),
  			wdma_r32(dev, MTK_WDMA_GLO_CFG));
  
@@ -60,13 +71,102 @@ Fix five bugs in airoha_wed.c across L1 SER and L2 full reset:
 -	wed_w32(dev, MTK_WED_INT_MASK, 0);
 -	wed_w32(dev, MTK_WED_WPDMA_INT_MASK, 0);
 +	WRITE_ONCE(dev->running, false);
-+	wed_clr(dev, MTK_WED_CTRL,
-+		MTK_WED_CTRL_WDMA_INT_AGENT_EN |
-+		MTK_WED_CTRL_WPDMA_INT_AGENT_EN);
  
  	/* 1. Reset WED TX DMA */
  	wed_clr(dev, MTK_WED_GLO_CFG, MTK_WED_GLO_CFG_TX_DMA_EN);
-@@ -1074,7 +1076,11 @@
+-	busy = mtk_wed_poll_busy(dev, MTK_WED_GLO_CFG,
+-				 MTK_WED_GLO_CFG_TX_DMA_BUSY);
+-	if (busy) {
+-		mtk_wed_reset(dev, MTK_WED_RESET_WED_TX_DMA);
+-	} else {
+-		wed_w32(dev, MTK_WED_RESET_IDX,
+-			dev->hw->soc->regmap.reset_idx_tx_mask);
+-		wed_w32(dev, MTK_WED_RESET_IDX, 0);
+-	}
++	mtk_wed_poll_busy(dev, MTK_WED_GLO_CFG,
++			  MTK_WED_GLO_CFG_TX_DMA_BUSY);
++	mtk_wed_reset(dev, MTK_WED_RESET_WED_TX_DMA);
+ 
+-	/* 2. Reset WDMA RX DMA */
+-	busy = !!mtk_wdma_rx_reset(dev);
++	/* 2. Reset WDMA RX DMA & INT agent */
++	mtk_wdma_rx_reset(dev);
+ 	wed_clr(dev, MTK_WED_WDMA_GLO_CFG, MTK_WED_WDMA_GLO_CFG_RX_DRV_EN);
+-	if (!busy)
+-		busy = mtk_wed_poll_busy(dev, MTK_WED_WDMA_GLO_CFG,
+-					 MTK_WED_WDMA_GLO_CFG_RX_DRV_BUSY);
+-	if (busy) {
+-		mtk_wed_reset(dev, MTK_WED_RESET_WDMA_INT_AGENT);
+-		mtk_wed_reset(dev, MTK_WED_RESET_WDMA_RX_DRV);
+-	} else {
+-		wed_w32(dev, MTK_WED_WDMA_RESET_IDX,
+-			MTK_WED_WDMA_RESET_IDX_RX | MTK_WED_WDMA_RESET_IDX_DRV);
+-		wed_w32(dev, MTK_WED_WDMA_RESET_IDX, 0);
+-
+-		wed_set(dev, MTK_WED_WDMA_GLO_CFG,
+-			MTK_WED_WDMA_GLO_CFG_RST_INIT_COMPLETE);
+-		wed_clr(dev, MTK_WED_WDMA_GLO_CFG,
+-			MTK_WED_WDMA_GLO_CFG_RST_INIT_COMPLETE);
+-	}
++	mtk_wed_poll_busy(dev, MTK_WED_WDMA_GLO_CFG,
++			  MTK_WED_WDMA_GLO_CFG_RX_DRV_BUSY);
++	wed_clr(dev, MTK_WED_CTRL, MTK_WED_CTRL_WDMA_INT_AGENT_EN);
++	mtk_wed_poll_busy(dev, MTK_WED_CTRL,
++			  MTK_WED_CTRL_WDMA_INT_AGENT_BUSY);
++	mtk_wed_reset(dev, MTK_WED_RESET_WDMA_INT_AGENT);
++	mtk_wed_reset(dev, MTK_WED_RESET_WDMA_RX_DRV);
+ 
+ 	/* 3. Reset WED TX-free agent */
+ 	wed_clr(dev, MTK_WED_CTRL, MTK_WED_CTRL_WED_TX_FREE_AGENT_EN);
+@@ -897,26 +881,20 @@
+ 	wed_clr(dev, MTK_WED_CTRL, MTK_WED_CTRL_WED_TX_BM_EN);
+ 	mtk_wed_reset(dev, MTK_WED_RESET_TX_BM);
+ 
+-	/* 4. Reset WED WPDMA TX/RX drivers */
+-	busy = mtk_wed_poll_busy(dev, MTK_WED_WPDMA_GLO_CFG,
+-				 MTK_WED_WPDMA_GLO_CFG_TX_DRV_BUSY);
++	/* 4. Reset WED WPDMA TX/RX drivers & INT agent */
++	mtk_wed_poll_busy(dev, MTK_WED_WPDMA_GLO_CFG,
++			  MTK_WED_WPDMA_GLO_CFG_TX_DRV_BUSY);
+ 	wed_clr(dev, MTK_WED_WPDMA_GLO_CFG,
+ 		MTK_WED_WPDMA_GLO_CFG_TX_DRV_EN |
+ 		MTK_WED_WPDMA_GLO_CFG_RX_DRV_EN);
+-	if (!busy)
+-		busy = mtk_wed_poll_busy(dev, MTK_WED_WPDMA_GLO_CFG,
+-					 MTK_WED_WPDMA_GLO_CFG_RX_DRV_BUSY);
+-
+-	if (busy) {
+-		mtk_wed_reset(dev, MTK_WED_RESET_WPDMA_INT_AGENT);
+-		mtk_wed_reset(dev, MTK_WED_RESET_WPDMA_TX_DRV);
+-		mtk_wed_reset(dev, MTK_WED_RESET_WPDMA_RX_DRV);
+-	} else {
+-		wed_w32(dev, MTK_WED_WPDMA_RESET_IDX,
+-			MTK_WED_WPDMA_RESET_IDX_TX |
+-			MTK_WED_WPDMA_RESET_IDX_RX);
+-		wed_w32(dev, MTK_WED_WPDMA_RESET_IDX, 0);
+-	}
++	mtk_wed_poll_busy(dev, MTK_WED_WPDMA_GLO_CFG,
++			  MTK_WED_WPDMA_GLO_CFG_RX_DRV_BUSY);
++	wed_clr(dev, MTK_WED_CTRL, MTK_WED_CTRL_WPDMA_INT_AGENT_EN);
++	mtk_wed_poll_busy(dev, MTK_WED_CTRL,
++			  MTK_WED_CTRL_WPDMA_INT_AGENT_BUSY);
++	mtk_wed_reset(dev, MTK_WED_RESET_WPDMA_INT_AGENT);
++	mtk_wed_reset(dev, MTK_WED_RESET_WPDMA_TX_DRV);
++	mtk_wed_reset(dev, MTK_WED_RESET_WPDMA_RX_DRV);
+ 
+ 	for (i = 0; i < ARRAY_SIZE(dev->tx_ring); i++) {
+ 		if (!dev->tx_ring[i].desc)
+@@ -1010,6 +988,9 @@
+ 
+ 	/* AN7581 PCIe Gen3 INTx status bit sits at BIT(24). */
+ 	wed_w32(dev, MTK_WED_PCIE_INT_TRIGGER, AIROHA_WED_PCIE_INT_TRIG_EN7581);
++	wed_w32(dev, MTK_WED_PCIE_INT_CTRL,
++		FIELD_PREP(MTK_WED_PCIE_INT_CTRL_POLL_EN, 2) |
++		MTK_WED_PCIE_INT_CTRL_MSK_EN_POLA);
+ 
+ 	wed_w32(dev, MTK_WED_WPDMA_INT_TRIGGER,
+ 		MTK_WED_WPDMA_INT_TRIGGER_RX_DONE |
+@@ -1074,7 +1055,11 @@
  		MTK_WED_WPDMA_GLO_CFG_RX_DRV_EN);
  	wed_set(dev, MTK_WED_WPDMA_CTRL, MTK_WED_WPDMA_CTRL_SDL1_FIXED);
  	wed_set(dev, MTK_WED_WDMA_GLO_CFG, MTK_WED_WDMA_GLO_CFG_RX_DRV_EN);
@@ -79,7 +179,7 @@ Fix five bugs in airoha_wed.c across L1 SER and L2 full reset:
  	wed_set(dev, MTK_WED_GLO_CFG,
  		MTK_WED_GLO_CFG_TX_DMA_EN |
  		MTK_WED_GLO_CFG_RX_DMA_EN);
-@@ -1112,8 +1118,8 @@
+@@ -1112,8 +1097,8 @@
  		return;
  	}
  
@@ -89,7 +189,7 @@ Fix five bugs in airoha_wed.c across L1 SER and L2 full reset:
  	wed_w32(dev, MTK_WED_INT_MASK,
  		mtk_wed_core_irq_mask(dev, irq_mask));
  
-@@ -1250,13 +1256,6 @@
+@@ -1250,13 +1235,6 @@
  
  	ring->reg_base = MTK_WED_RING_TX(idx);
  	ring->wpdma = regs;
@@ -103,7 +203,7 @@ Fix five bugs in airoha_wed.c across L1 SER and L2 full reset:
  
  	/* WED -> WPDMA */
  	wpdma_tx_w32(dev, idx, MTK_WED_RING_OFS_BASE, ring->desc_phys);
-@@ -1360,7 +1359,8 @@
+@@ -1360,7 +1338,8 @@
  
  	wed_w32(dev, MTK_WED_INT_MASK, core_mask);
  	wed_w32(dev, MTK_WED_EXT_INT_MASK,

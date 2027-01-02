@@ -17,7 +17,17 @@ index 94772f9..bb6bd1c 100644
  #include "mt7915.h"
  #include "../dma.h"
  #include "mac.h"
-@@ -651,8 +652,11 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
+@@ -259,7 +260,8 @@ int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset)
+ 	u32 irq_mask;
+ 	int err;
+ 
+-	if (!reset && test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state)) {
++	if (!reset && !dev->recovery.hw_full_reset &&
++	    test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state)) {
+ 		err = mt7915_npu_start(dev);
+ 		if (err)
+ 			return err;
+@@ -651,8 +653,11 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
  
  	if (mt7915_npu_active(dev)) {
  		err = mt7915_npu_stop(dev);
@@ -30,7 +40,7 @@ index 94772f9..bb6bd1c 100644
  	}
  
  	/* clean up hw queues */
-@@ -668,14 +672,33 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
+@@ -668,14 +673,39 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
  	mt76_for_each_q_rx(&dev->mt76, i)
  		mt76_queue_rx_cleanup(dev, &dev->mt76.q_rx[i]);
  
@@ -53,16 +63,22 @@ index 94772f9..bb6bd1c 100644
  
  	mt7915_dma_disable(dev, force);
 +
-+	if (mtk_wed_device_active(wed) && !is_mt798x(&dev->mt76)) {
-+		u8 wed_control_rx1 = is_mt7915(&dev->mt76) ? 1 : 2;
++	if (mtk_wed_device_active(wed)) {
++		if (!is_mt798x(&dev->mt76)) {
++			u8 wed_control_rx1 = is_mt7915(&dev->mt76) ? 1 : 2;
 +
-+		mt76_set(dev, MT_WFDMA_HOST_CONFIG,
-+			 MT_WFDMA_HOST_CONFIG_WED);
-+		mt76_wr(dev, MT_WFDMA_WED_RING_CONTROL,
-+			FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX0, 18) |
-+			FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX1, 19) |
-+			FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_RX1,
-+				   wed_control_rx1));
++			mt76_set(dev, MT_WFDMA_HOST_CONFIG,
++				 MT_WFDMA_HOST_CONFIG_WED |
++				 (dev->hif2 ? MT_WFDMA_HOST_CONFIG_PDMA_BAND : 0));
++			mt76_wr(dev, MT_WFDMA_WED_RING_CONTROL,
++				FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX0, 18) |
++				FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX1, 19) |
++				FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_RX1,
++					   wed_control_rx1));
++		}
++	} else {
++		mt76_clear(dev, MT_WFDMA_HOST_CONFIG,
++			   MT_WFDMA_HOST_CONFIG_WED);
 +	}
 +
  	mt76_wed_dma_reset(&dev->mt76);
