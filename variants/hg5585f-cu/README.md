@@ -47,9 +47,11 @@ git push origin hg5585f-cu
 4. 清理 `99-custom-settings`、`sysupgrade.conf`、`ponwrt-net-tuning.sh` 等
    脚本中的 Honk / Lucky / AWAvenue / Tailscale / SideStore 配置与引用；
    主题默认改为 Bootstrap（保留 LxinWrt 可选，删除 Vantage/Argon 主题项）；
-   移除 `log-facility=/dev/null` 与 `/root/.wgetrc`（恢复 dnsmasq 默认 syslog 日志）；
-   移除 Dropbear 的 `DirectInterface` 删除段并兜底恢复 `DirectInterface='lan'` 与
-   `_direct='1'`（与默认配置及 LuCI 开关一致）；`backup-fiberhome-pon.sh`
+   移除 `log-facility=/dev/null` 与 `/root/.wgetrc`（恢复 dnsmasq 默认 syslog 日志，
+   并在 `99-custom-settings` 清理旧固件残留在 conffile `/etc/dnsmasq.conf` 里的
+   `log-facility=/dev/null`）；移除 Dropbear 的 `DirectInterface` 删除段并兜底恢复
+   `DirectInterface='lan'` 与 `_direct='1'`（同时删掉旧配置里被忽略的
+   `Interface` 选项，避免启动告警）；`backup-fiberhome-pon.sh`
    不再把脚本自身写入 `sysupgrade.conf`（仅保留三个数据文件），并在
    `99-custom-settings` 中清理旧版本残留的脚本条目。
 5. 默认 LAN 地址设为 `192.168.0.1/24`（与 `config_generate` 生成的

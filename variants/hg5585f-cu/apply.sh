@@ -264,6 +264,15 @@ sub(f,
     "echo \"log-facility=/dev/null\" >> /etc/dnsmasq.conf\n",
     "")
 
+# 8b. Clean the stale log-facility=/dev/null line that older builds wrote into
+#     /etc/dnsmasq.conf (a conffile, so sysupgrade keeps it on upgraded devices).
+if "# 8b." not in read_text(root / f):
+    sub(f,
+        "# 8. QWRT 经典性能调优：iperf3 测速绑定 Core 3（保留 dnsmasq 默认 syslog 日志）\n",
+        "# 8. QWRT 经典性能调优：iperf3 测速绑定 Core 3（保留 dnsmasq 默认 syslog 日志）\n"
+        "# 8b. 清理旧固件写入 /etc/dnsmasq.conf 的 log-facility=/dev/null（conffile 升级会保留）\n"
+        "sed -i '/^log-facility=\\/dev\\/null$/d' /etc/dnsmasq.conf 2>/dev/null || true\n")
+
 # 15. Dropbear DirectInterface override (was only for Tailscale SSH) -> remove block
 sub(f,
     "# 15. 移除 Dropbear 物理网口硬绑定 (-l br-lan)，允许经 Tailscale (tailscale0) 等受信任 VPN 接口直连 SSH（wan 与 iptv 仍由 fw4 默认拒绝）\n"
@@ -300,9 +309,10 @@ if "# 15b. 绑定 Dropbear 到 lan" not in t:
     t = t[:idx] + (
         "\n# 15b. 绑定 Dropbear 到 lan（默认配置已含 _direct='1' 与 DirectInterface='lan'，升级设备若被删则补回）\n"
         "if uci -q get dropbear.main >/dev/null 2>&1; then\n"
-        "    if [ -z \"$(uci -q get dropbear.main.DirectInterface)\" ] || [ \"$(uci -q get dropbear.main._direct)\" != \"1\" ]; then\n"
+        "    if [ -z \"$(uci -q get dropbear.main.DirectInterface)\" ] || [ \"$(uci -q get dropbear.main._direct)\" != \"1\" ] || [ -n \"$(uci -q get dropbear.main.Interface)\" ]; then\n"
         "        uci -q set dropbear.main.DirectInterface='lan'\n"
         "        uci -q set dropbear.main._direct='1'\n"
+        "        uci -q delete dropbear.main.Interface 2>/dev/null || true\n"
         "        uci -q commit dropbear\n"
         "    fi\n"
         "fi\n"
