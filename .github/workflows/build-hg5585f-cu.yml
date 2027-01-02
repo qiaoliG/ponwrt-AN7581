@@ -140,7 +140,7 @@ jobs:
       - name: Organize output files
         id: organize
         run: |
-          STAMP=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M)
+          STAMP=$(TZ=Asia/Shanghai date +%y%m%d-%H%M)
           HUMAN=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')
           echo "stamp=$STAMP" >> "$GITHUB_OUTPUT"
           echo "human=$HUMAN" >> "$GITHUB_OUTPUT"
@@ -149,8 +149,7 @@ jobs:
           for kind in squashfs-sysupgrade initramfs-recovery; do
             for src in bin/targets/airoha/an7581/*-${kind}.itb; do
               [ -f "$src" ] || continue
-              base=$(basename "$src")
-              cp "$src" "output/${base%-${kind}.itb}-${STAMP}-${kind}.itb"
+              cp "$src" "output/ponwrt-hg5585f-cu-${STAMP}-${kind}.itb"
             done
           done
           cd output
