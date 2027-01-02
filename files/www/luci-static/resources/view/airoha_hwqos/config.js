@@ -267,10 +267,16 @@ return view.extend({
 			]);
 		});
 
-		/* 四级硬件队列可视化流量占比条 */
+		/* 四级硬件队列可视化流量占比条 + 满载争抢理论权重占比计算 */
 		var totBytes = (Number(c.q7_bytes) || 0) + (Number(c.q5_bytes) || 0) + (Number(c.q3_bytes) || 0) + (Number(c.q1_bytes) || 0);
 		var quantaArr = String(st.quanta || '2000 600 1500 3000 2000 4500').trim().split(/\s+/);
-		var wQ1 = quantaArr[1] || '600', wQ3 = quantaArr[3] || '3000', wQ5 = quantaArr[5] || '4500';
+		var wQ1 = parseInt(quantaArr[1], 10) || 600;
+		var wQ3 = parseInt(quantaArr[3], 10) || 3000;
+		var wQ5 = parseInt(quantaArr[5], 10) || 4500;
+		var wSum = wQ1 + wQ3 + wQ5;
+		var shareQ5 = Math.round((wQ5 / wSum) * 100);
+		var shareQ3 = Math.round((wQ3 / wSum) * 100);
+		var shareQ1 = Math.max(1, 100 - shareQ5 - shareQ3);
 
 		var queueBar = function(title, weightBadge, desc, pkts, bytes, liveBps, color, extraNote) {
 			var pct = totBytes > 0 ? Math.max(0, Math.min(100, (Number(bytes || 0) / totBytes) * 100)) : 0;
@@ -299,7 +305,15 @@ return view.extend({
 			]);
 		};
 
-		/* 活跃连接与硬件队列归属透视表 */
+		/* 活跃连接与硬件队列归属透视表（关联局域网设备名） */
+		var hostMap = {};
+		(Array.isArray(st.lan_hosts) ? st.lan_hosts : []).forEach(function(h) {
+			if (h && h.ip && h.name) hostMap[h.ip] = h.name;
+		});
+		var fmtEndpoint = function(ip, port) {
+			var label = (ip && hostMap[ip]) ? (hostMap[ip] + ' (' + ip + ')') : (ip || '-');
+			return port ? (label + ':' + port) : label;
+		};
 		var flows = Array.isArray(st.top_flows) ? st.top_flows : [];
 		var flowRows = flows.length > 0 ? flows.map(function(f) {
 			var qCol = '#3b82f6';
@@ -309,9 +323,8 @@ return view.extend({
 			var isPpe = String(f.path).indexOf('PPE') === 0;
 			return E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td', 'style': 'font-family:ui-monospace,monospace; font-size:12px;' }, String(f.proto || '').toUpperCase()),
-				E('td', { 'class': 'td', 'style': 'font-family:ui-monospace,monospace; font-size:12px;' }, f.src || '-'),
-				E('td', { 'class': 'td', 'style': 'font-family:ui-monospace,monospace; font-size:12px;' },
-					(f.dst || '-') + (f.dport ? ':' + f.dport : '')),
+				E('td', { 'class': 'td', 'style': 'font-family:ui-monospace,monospace; font-size:12px;' }, fmtEndpoint(f.src, 0)),
+				E('td', { 'class': 'td', 'style': 'font-family:ui-monospace,monospace; font-size:12px;' }, fmtEndpoint(f.dst, f.dport)),
 				E('td', { 'class': 'td', 'style': 'font-size:12px;' }, [
 					E('span', {
 						'style': 'padding:2px 6px; border-radius:4px; font-size:11px; font-weight:600; ' +
@@ -425,14 +438,14 @@ return view.extend({
 				E('div', { 'style': 'font-size:12px; font-weight:600; opacity:0.8; margin-bottom:6px;' },
 					_('四级全奇数无反转硬件队列分类统计（分类首包 + CPU/Honk 全量包计数）')),
 				E('div', { 'style': 'display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:8px;' }, [
-					queueBar(_('Q7 严格优先控制层'), 'SP 最高优 + 速率熔断', _('ICMP / DNS / DoT / NTP 微流量'),
+					queueBar(_('Q7 严格优先控制层'), 'SP 最高优 + 速率熔断', _('ICMP / DNS / DoT / NTP 微流量（免疫大象流沉降）'),
 						c.q7_pkts, c.q7_bytes, rates.q7_bps, '#ef4444',
 						(c.q7_overflow_pkts > 0 ? _('触发防饿死回落 Q5: ') + formatPkts(c.q7_overflow_pkts) + ' pkts' : '')),
-					queueBar(_('Q5 高优实时交互层'), 'WRR 权重 ' + wQ5, _('SSH / 游戏 / 语音 / 高优主力设备'),
+					queueBar(_('Q5 高优实时交互层'), 'WRR ' + wQ5 + ' · 争抢份额 ~' + shareQ5 + '%', _('SSH / 游戏 / 语音 / 高优主力设备（免疫沉降）'),
 						c.q5_pkts, c.q5_bytes, rates.q5_bps, '#f59e0b', ''),
-					queueBar(_('Q3 默认常规主力层'), 'WRR 权重 ' + wQ3, _('日常网页 / 视频 / 默认 PPE 硬件流锚点'),
+					queueBar(_('Q3 默认常规主力层'), 'WRR ' + wQ3 + ' · 争抢份额 ~' + shareQ3 + '%', _('日常网页 / 视频 / UDP 复用隧道 / 默认 PPE 锚点'),
 						c.q3_pkts, c.q3_bytes, rates.q3_bps, '#3b82f6', ''),
-					queueBar(_('Q1 低优后台让路层'), 'WRR 权重 ' + wQ1, _('NAS / BT / DSCP CS1 / 代理长传大象流'),
+					queueBar(_('Q1 低优后台让路层'), 'WRR ' + wQ1 + ' · 争抢保底 ~' + shareQ1 + '%', _('NAS / BT / DSCP CS1 / 代理 TCP 长传大象流'),
 						c.q1_pkts, c.q1_bytes, rates.q1_bps, '#6b7280',
 						(c.elephant_pkts > 0 ? _('代理/本机大流沉降: ') + formatPkts(c.elephant_pkts) + ' pkts' : ''))
 				])
@@ -457,25 +470,48 @@ return view.extend({
 				])
 			]),
 
-			/* 稳态带宽 88% 快速换算工具条 */
+			/* 稳态带宽 88% 快速换算 & 无状态场景权重预设条（不覆盖自定义设备/端口） */
 			E('div', {
-				'style': 'display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding-top:8px; border-top:1px dashed rgba(128,128,128,0.25); font-size:12px;'
+				'style': 'display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding-top:8px; border-top:1px dashed rgba(128,128,128,0.25); font-size:12px;'
 			}, [
-				E('span', { 'style': 'opacity:0.8;' }, _('🧮 带宽快速换算：输入 15~20s 测速稳态上行均值 (Mbps)')),
-				E('input', {
-					'type': 'number',
-					'id': 'hwqos-calc-input',
-					'min': '2',
-					'max': '10000',
-					'placeholder': _('如 56'),
-					'style': 'width: 90px; padding: 3px 6px;'
-				}),
-				E('button', {
-					'class': 'cbi-button cbi-button-neutral',
-					'type': 'button',
-					'disabled': readonly || null,
-					'click': ui.createHandlerFn(this, 'handleCalcRate')
-				}, _('按 88% 填入整形带宽'))
+				E('div', { 'style': 'display:flex; align-items:center; gap:6px; flex-wrap:wrap;' }, [
+					E('span', { 'style': 'opacity:0.8;' }, _('🧮 测速稳态均值 (Mbps):')),
+					E('input', {
+						'type': 'number',
+						'id': 'hwqos-calc-input',
+						'min': '2',
+						'max': '10000',
+						'placeholder': _('如 56'),
+						'style': 'width: 80px; padding: 3px 6px;'
+					}),
+					E('button', {
+						'class': 'cbi-button cbi-button-neutral',
+						'type': 'button',
+						'disabled': readonly || null,
+						'click': ui.createHandlerFn(this, 'handleCalcRate')
+					}, _('按 88% 填入'))
+				]),
+				E('div', { 'style': 'display:flex; align-items:center; gap:6px; flex-wrap:wrap;' }, [
+					E('span', { 'style': 'opacity:0.8;' }, _('🎯 策略预设 (保留自定义设备):')),
+					E('button', {
+						'class': 'cbi-button cbi-button-neutral',
+						'type': 'button',
+						'disabled': readonly || null,
+						'click': ui.createHandlerFn(this, 'handleApplyPreset', 'balanced')
+					}, _('⚖️ 均衡低延迟')),
+					E('button', {
+						'class': 'cbi-button cbi-button-neutral',
+						'type': 'button',
+						'disabled': readonly || null,
+						'click': ui.createHandlerFn(this, 'handleApplyPreset', 'gaming')
+					}, _('🎮 竞技交互优先')),
+					E('button', {
+						'class': 'cbi-button cbi-button-neutral',
+						'type': 'button',
+						'disabled': readonly || null,
+						'click': ui.createHandlerFn(this, 'handleApplyPreset', 'bulk_clamp')
+					}, _('🧊 强力压制下载机'))
+				])
 			]),
 
 			E('pre', {
@@ -635,6 +671,59 @@ return view.extend({
 			_('已按稳态均值 %s Mbps × 88%% 计算出最佳整形值 %d Mbit/s 并填入，请点击「⚡ 一键开启硬件 QoS」或底部「保存并应用」生效。').format(measured, target)), 'info');
 	},
 
+	handleApplyPreset: function(name) {
+		var presets = {
+			balanced: {
+				label: _('均衡低延迟（默认）'),
+				quanta: '2000 600 1500 3000 2000 4500',
+				ele_mb: '8',
+				ele_proto: 'tcp',
+				extra_p5: []
+			},
+			gaming: {
+				label: _('竞技交互优先（Q5 15:1 压制 Q1，并增量合并 WebRTC/语音端口 3478-3481）'),
+				quanta: '1500 400 1200 2500 1800 6000',
+				ele_mb: '4',
+				ele_proto: 'tcp',
+				extra_p5: ['3478-3481']
+			},
+			bulk_clamp: {
+				label: _('强力压制下载机（Q1 压至 ~2.5% 保底防断连，空闲仍满速）'),
+				quanta: '1800 250 1500 3500 2000 5000',
+				ele_mb: '4',
+				ele_proto: 'tcp',
+				extra_p5: []
+			}
+		};
+		var p = presets[name];
+		if (!p) return;
+
+		var setVal = function(opt, val) {
+			var el = document.getElementById('widget.cbid.airoha_hwqos.main.' + opt);
+			if (el) {
+				el.value = val;
+				el.dispatchEvent(new Event('change', { bubbles: true }));
+			}
+			uci.set('airoha_hwqos', 'main', opt, val);
+		};
+
+		setVal('quanta', p.quanta);
+		setVal('proxy_elephant_mb', p.ele_mb);
+		setVal('proxy_elephant_proto', p.ele_proto);
+		if (p.extra_p5.length > 0) {
+			var p5El = document.getElementById('widget.cbid.airoha_hwqos.main.prio5_dport');
+			var curP5 = (p5El ? p5El.value : (uci.get('airoha_hwqos', 'main', 'prio5_dport') || '22 3389 41641')).trim();
+			var tokens = curP5 ? curP5.split(/[\s,]+/) : [];
+			p.extra_p5.forEach(function(tok) {
+				if (tokens.indexOf(tok) === -1) tokens.push(tok);
+			});
+			setVal('prio5_dport', tokens.join(' '));
+		}
+
+		ui.addNotification(null, E('p', {},
+			_('已填入「%s」推荐权重与参数（你的自定义设备与端口均已保留），请点击底部「保存并应用」即时生效。').format(p.label)), 'info');
+	},
+
 	handleQuickToggle: function(turnOn) {
 		var self = this;
 		var rateField = document.getElementById('widget.cbid.airoha_hwqos.main.upload_mbit');
@@ -662,8 +751,14 @@ return view.extend({
 		}).catch(function() {
 			/* 继续执行幂等脚本保证立即生效 */
 		}).then(function() {
-			return fs.exec_direct(HELPER, [turnOn ? 'start' : 'stop']);
-		}).then(function() {
+			return fs.exec(HELPER, [turnOn ? 'start' : 'stop']);
+		}).then(function(res) {
+			var msg = ((res && (res.stdout || res.stderr)) || '').trim();
+			if (res && res.code !== 0) {
+				ui.addNotification(null, E('p', {}, _('硬件 QoS 未能激活（安全护栏触发）：%s').format(msg || ('exit ' + res.code))), 'warning');
+			} else if (msg) {
+				ui.addNotification(null, E('p', {}, msg), 'info');
+			}
 			return self.handleRefreshAll();
 		}).catch(function(err) {
 			ui.addNotification(null, E('p', {}, _('切换硬件 QoS 失败: %s').format(err.message)), 'danger');
@@ -673,8 +768,12 @@ return view.extend({
 	handleSaveApply: function(ev, mode) {
 		var self = this;
 		return this.super('handleSaveApply', [ev, mode]).then(function() {
-			return fs.exec_direct(HELPER, ['reload']);
-		}).then(function() {
+			return fs.exec(HELPER, ['reload']);
+		}).then(function(res) {
+			var msg = ((res && (res.stdout || res.stderr)) || '').trim();
+			if (res && res.code !== 0) {
+				ui.addNotification(null, E('p', {}, _('规则已保存但硬件尚未就绪：%s').format(msg || ('exit ' + res.code))), 'warning');
+			}
 			return self.handleRefreshAll();
 		}).catch(function(err) {
 			ui.addNotification(null, E('p', {}, _('应用硬件 QoS 规则出错: %s').format(err.message)), 'danger');
@@ -735,10 +834,17 @@ return view.extend({
 		};
 
 		o = s.taboption('basic', form.Value, 'proxy_elephant_mb', _('代理/本机大象流自动沉降阈值 (MiB)'),
-			_('针对未进 PPE 的 Honk 透明代理 (dae0) 及路由器本机出站连接：单连接累计上行超过该阈值后，自动从 Q3 单向沉降入 Q1 低优队列（先快后慢严格零 TCP 乱序，破解单代理端口混跑大上传卡顿）。填 0 关闭。'));
+			_('针对未进 PPE 的 Honk 透明代理 (dae0) 及路由器本机出站连接：单连接累计上行超过该阈值后，自动从 Q3 单向沉降入 Q1 低优队列（位于 Q7/Q5 之后，不误杀高优流，先快后慢严格零 TCP 乱序）。填 0 关闭。'));
 		o.datatype = 'uinteger';
 		o.default = '8';
 		o.placeholder = '8';
+		o.rmempty = false;
+
+		o = s.taboption('basic', form.ListValue, 'proxy_elephant_proto', _('大象流沉降作用协议'),
+			_('推荐仅作用于 TCP：避免误杀 Hysteria2 / TUIC / WireGuard 等单连接多路复用 UDP 代理隧道与长时语音/游戏 UDP 流。'));
+		o.value('tcp', _('仅 TCP 单流（推荐，保护多路复用 UDP 隧道）'));
+		o.value('tcp_udp', _('TCP + UDP（同时压制 UDP 大上传，谨慎用于复用隧道）'));
+		o.default = 'tcp';
 		o.rmempty = false;
 
 		o = s.taboption('basic', form.Flag, 'trust_dscp_cs1', _('识别后台 DSCP CS1 自动让路'),

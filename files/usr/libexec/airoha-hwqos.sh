@@ -235,74 +235,77 @@ restore_vlan_egress_qos() {
 }
 
 nft_apply() {
-	local up="$1" p7="$2" p5="$3" p1="$4" hip="$5" hmac="$6" bip="$7" bmac="$8" cs1="$9" ele_mb="${10}"
-	local sp_kbps classify_rules="" out_ele_rule="" fwd_ele_rule="" ele_bytes=0
+	local up="$1" p7="$2" p5="$3" p1="$4" hip="$5" hmac="$6" bip="$7" bmac="$8" cs1="$9" ele_mb="${10}" ele_proto="${11:-tcp}"
+	local sp_kbps classify_rules="" ele_fwd_tail="" ele_out_tail="" ele_bytes=0 proto_expr="tcp"
 
 	# Q7 SP 分桶速率帽：取上行带宽 ~5%（下限 256 kbytes/s ≈ 2 Mbit/s，上限 2048 kbytes/s ≈ 16 Mbit/s），超限平滑回落至 Q5，零丢包
 	sp_kbps=$(( up * 128 * 5 / 100 ))
 	[ "$sp_kbps" -lt 256 ] && sp_kbps=256
 	[ "$sp_kbps" -gt 2048 ] && sp_kbps=2048
 
-	# 1. Q7 控制层（ICMP 与控制端口各自独立限速桶，防连坐，超限降入 Q5 WRR）
+	# 1. Q7 控制层（ICMP 与控制端口各自独立限速桶，防连坐，超限降入 Q5 WRR；命中后 accept 仅结束本表进入 fw4(0)，免疫大象流沉降）
 	classify_rules="$classify_rules
-		meta l4proto { icmp, ipv6-icmp } limit rate ${sp_kbps} kbytes/second burst 64 kbytes counter meta priority set 7 return comment \"hwqos_q7_icmp\"
-		meta l4proto { icmp, ipv6-icmp } counter meta priority set 5 return comment \"hwqos_q7_overflow\""
+		meta l4proto { icmp, ipv6-icmp } limit rate ${sp_kbps} kbytes/second burst 64 kbytes counter meta priority set 7 accept comment \"hwqos_q7_icmp\"
+		meta l4proto { icmp, ipv6-icmp } counter meta priority set 5 accept comment \"hwqos_q7_overflow\""
 
 	if [ -n "$p7" ]; then
 		classify_rules="$classify_rules
-		meta l4proto { tcp, udp } ct original proto-dst { $p7 } limit rate ${sp_kbps} kbytes/second burst 128 kbytes counter meta priority set 7 return comment \"hwqos_q7_port\"
-		meta l4proto { tcp, udp } ct original proto-dst { $p7 } counter meta priority set 5 return comment \"hwqos_q7_overflow\""
+		meta l4proto { tcp, udp } ct original proto-dst { $p7 } limit rate ${sp_kbps} kbytes/second burst 128 kbytes counter meta priority set 7 accept comment \"hwqos_q7_port\"
+		meta l4proto { tcp, udp } ct original proto-dst { $p7 } counter meta priority set 5 accept comment \"hwqos_q7_overflow\""
 	fi
 
-	# 2. Q5 高优交互层（高优主力设备 IP/MAC + 交互/游戏/语音端口，双向 ct original proto-dst 确保回复包触发 flow add 时同优先级）
+	# 2. Q5 高优交互层（高优主力设备 IP/MAC + 交互/游戏/语音/SSH/Tailscale 端口；命中即 accept 离开本表，永不被沉降误杀）
 	[ -n "$hmac" ] && classify_rules="$classify_rules
-		iifname \"br-lan\" ether saddr { $hmac } counter meta priority set 5 return comment \"hwqos_q5_host\""
+		iifname \"br-lan\" ether saddr { $hmac } counter meta priority set 5 accept comment \"hwqos_q5_host\""
 	[ -n "$hip" ] && classify_rules="$classify_rules
-		ip saddr { $hip } counter meta priority set 5 return comment \"hwqos_q5_host\"
-		ip daddr { $hip } counter meta priority set 5 return comment \"hwqos_q5_host\""
+		ip saddr { $hip } counter meta priority set 5 accept comment \"hwqos_q5_host\"
+		ip daddr { $hip } counter meta priority set 5 accept comment \"hwqos_q5_host\""
 	[ -n "$p5" ] && classify_rules="$classify_rules
-		meta l4proto { tcp, udp } ct original proto-dst { $p5 } counter meta priority set 5 return comment \"hwqos_q5_port\""
+		meta l4proto { tcp, udp } ct original proto-dst { $p5 } counter meta priority set 5 accept comment \"hwqos_q5_port\""
 
 	# 3. Q1 低优后台层（指定低优主机 MAC/IP + BT/Bulk 端口 + 可选只读识别标准后台标记 DSCP CS1）
 	[ -n "$bmac" ] && classify_rules="$classify_rules
-		iifname \"br-lan\" ether saddr { $bmac } counter meta priority set 1 return comment \"hwqos_q1_host\""
+		iifname \"br-lan\" ether saddr { $bmac } counter meta priority set 1 accept comment \"hwqos_q1_host\""
 	[ -n "$bip" ] && classify_rules="$classify_rules
-		ip saddr { $bip } counter meta priority set 1 return comment \"hwqos_q1_host\"
-		ip daddr { $bip } counter meta priority set 1 return comment \"hwqos_q1_host\""
+		ip saddr { $bip } counter meta priority set 1 accept comment \"hwqos_q1_host\"
+		ip daddr { $bip } counter meta priority set 1 accept comment \"hwqos_q1_host\""
 	[ -n "$p1" ] && classify_rules="$classify_rules
-		meta l4proto { tcp, udp } ct original proto-dst { $p1 } counter meta priority set 1 return comment \"hwqos_q1_port\""
+		meta l4proto { tcp, udp } ct original proto-dst { $p1 } counter meta priority set 1 accept comment \"hwqos_q1_port\""
 	if [ "$cs1" = "1" ]; then
 		classify_rules="$classify_rules
-		ip dscp cs1 counter meta priority set 1 return comment \"hwqos_q1_cs1\"
-		ip6 dscp cs1 counter meta priority set 1 return comment \"hwqos_q1_cs1\""
+		ip dscp cs1 counter meta priority set 1 accept comment \"hwqos_q1_cs1\"
+		ip6 dscp cs1 counter meta priority set 1 accept comment \"hwqos_q1_cs1\""
 	fi
 
-	# 4. 未进 PPE 的 Honk 透明代理 (dae0) 与本机出站连接单向大象流沉降 (Q3 -> Q1，先快后慢数学上零乱序)
+	# 4. 未进 PPE 的 Honk 透明代理 (dae0) 与本机出站连接单向大象流沉降 (Q3 -> Q1，先快后慢零 TCP 乱序)
+	#    位于 classify_explicit 之后：不依赖原 skb->priority 值（规避 ip_forward_update_priority 干扰），确保 Q7/Q5 与多路复用 UDP 隧道免疫误杀
 	case "$ele_mb" in ''|*[!0-9]*|0) ele_mb=0 ;; esac
+	[ "$ele_proto" = "tcp_udp" ] && proto_expr="{ tcp, udp }"
 	if [ "$ele_mb" -gt 0 ]; then
 		ele_bytes=$(( ele_mb * 1048576 ))
-		fwd_ele_rule="iifname \"dae0\" meta l4proto { tcp, udp } ct original bytes >= ${ele_bytes} counter meta priority set 1 return comment \"hwqos_q1_elephant\""
-		out_ele_rule="meta l4proto { tcp, udp } ct original bytes >= ${ele_bytes} counter meta priority set 1 return comment \"hwqos_q1_elephant\""
+		ele_fwd_tail="iifname \"dae0\" meta l4proto ${proto_expr} ct original bytes >= ${ele_bytes} counter meta priority set 1 accept comment \"hwqos_q1_elephant\""
+		ele_out_tail="meta l4proto ${proto_expr} ct original bytes >= ${ele_bytes} counter meta priority set 1 accept comment \"hwqos_q1_elephant\""
 	fi
 
 	nft delete table inet "$TABLE" 2>/dev/null || true
 	nft -f - <<EOF
 table inet $TABLE {
-	chain classify {$classify_rules
-		counter meta priority set 3 comment "hwqos_q3_default"
+	chain classify_explicit {$classify_rules
 	}
 	chain forward {
 		type filter hook forward priority filter - 5; policy accept;
-		iifname "br-iptv" return
-		oifname "br-iptv" return
-		$fwd_ele_rule
-		jump classify
+		iifname "br-iptv" accept
+		oifname "br-iptv" accept
+		jump classify_explicit
+		$ele_fwd_tail
+		counter meta priority set 3 comment "hwqos_q3_default"
 	}
 	chain output {
 		type filter hook output priority filter - 5; policy accept;
-		oifname { "lo", "br-lan", "br-iptv" } return
-		$out_ele_rule
-		jump classify
+		oifname { "lo", "br-lan", "br-iptv" } accept
+		jump classify_explicit
+		$ele_out_tail
+		counter meta priority set 3 comment "hwqos_q3_default"
 	}
 }
 EOF
@@ -325,7 +328,7 @@ do_stop() {
 
 do_start() {
 	local enabled up dev ch f0 minor q_raw q
-	local p7_raw p5_raw p3_raw p1_raw hip_raw hmac_raw bip_raw bmac_raw cs1 ele_mb
+	local p7_raw p5_raw p3_raw p1_raw hip_raw hmac_raw bip_raw bmac_raw cs1 ele_mb ele_proto
 	local blocked_sp p7 p5 p1 hip hmac bip bmac
 
 	config_load airoha_hwqos
@@ -367,6 +370,8 @@ do_start() {
 	config_get bmac_raw main bulk_mac ""
 	config_get_bool cs1 main trust_dscp_cs1 1
 	config_get ele_mb main proxy_elephant_mb "8"
+	config_get ele_proto main proxy_elephant_proto "tcp"
+	[ "$ele_proto" = "tcp_udp" ] || ele_proto="tcp"
 
 	blocked_sp=$(detect_blocked_sp_ports "$p7_raw")
 	[ -n "$blocked_sp" ] && log "WARNING: stripped high-bandwidth port(s) [$blocked_sp] from prio7_dport (SP) to prevent queue starvation"
@@ -395,10 +400,10 @@ do_start() {
 		log "ets offload rejected, keeping HTB shaper only (queues stay SP)"
 
 	sync_vlan_egress_qos "$dev"
-	nft_apply "$up" "$p7" "$p5" "$p1" "$hip" "$hmac" "$bip" "$bmac" "$cs1" "$ele_mb" || {
+	nft_apply "$up" "$p7" "$p5" "$p1" "$hip" "$hmac" "$bip" "$bmac" "$cs1" "$ele_mb" "$ele_proto" || {
 		log "nft classify table failed"; do_stop; return 1
 	}
-	log "started: dev=$dev channel=$ch rate=${up}mbit quanta=[$q] elephant_demote=${ele_mb}MiB"
+	log "started: dev=$dev channel=$ch rate=${up}mbit quanta=[$q] elephant_demote=${ele_mb}MiB(${ele_proto})"
 }
 
 do_status() {
@@ -447,7 +452,7 @@ do_log() {
 
 do_status_json() {
 	local enabled=0 up=0 dev="pon0" cfg_ch="auto" det_ch="unknown" quanta_cfg=""
-	local p7_cfg="" p5_cfg="" p3_cfg="" p1_cfg="" hip_cfg="" bip_cfg="" hmac_cfg="" bmac_cfg="" ele_mb=8 cs1=1
+	local p7_cfg="" p5_cfg="" p3_cfg="" p1_cfg="" hip_cfg="" bip_cfg="" hmac_cfg="" bmac_cfg="" ele_mb=8 ele_proto="tcp" cs1=1
 	local qos_mode="" txq_cngst="" dyn_thr="" qdisc_out nft_out dp
 	local htb_off=0 ets_off=0 active=0 rate_str="" hw_sent_pkts=0 hw_sent_bytes=0 dev_tx_bytes=0 dev_tx_pkts=0
 	local ppe_bnd=0 ppe_tot=0 honk_running=0 now_ms=0
@@ -469,6 +474,8 @@ do_status_json() {
 	config_get hmac_cfg main high_mac ""
 	config_get bmac_cfg main bulk_mac ""
 	config_get ele_mb main proxy_elephant_mb "8"
+	config_get ele_proto main proxy_elephant_proto "tcp"
+	[ "$ele_proto" = "tcp_udp" ] || ele_proto="tcp"
 	config_get_bool cs1 main trust_dscp_cs1 1
 	dev=$(sanitize_dev "$dev"); [ -n "$dev" ] || dev="pon0"
 	dp="/sys/kernel/debug/airoha-xpon-${dev}/datapath"
@@ -583,12 +590,20 @@ do_status_json() {
 	)
 	[ -n "$lan_hosts_json" ] || lan_hosts_json="[]"
 
-	# 有界采样前 450 条活跃 conntrack 连接并推导其硬件队列归属，耗时 < 10ms，避免大连接表全表扫描
+	# 有界采样前 450 条活跃 conntrack 连接并推导其硬件队列归属（严格对齐实际 nft 规则与 MAC/IP 主机列表），耗时 < 10ms
 	if [ -r /proc/net/nf_conntrack ]; then
+		local ip_mac_map=""
+		ip_mac_map=$(
+			{
+				[ -r /tmp/dhcp.leases ] && awk '{ printf "%s %s\n", $3, tolower($2) }' /tmp/dhcp.leases 2>/dev/null
+				ip -4 neigh show dev br-lan 2>/dev/null | awk '/lladdr/ && $NF != "FAILED" { for(i=1;i<=NF;i++) if($i=="lladdr") printf "%s %s\n", $1, tolower($(i+1)) }'
+			} 2>/dev/null
+		)
 		top_flows_json=$(head -n 450 /proc/net/nf_conntrack 2>/dev/null | awk \
 			-v p7="$p7_cfg" -v p5="$p5_cfg $p3_cfg" -v p1="$p1_cfg" \
-			-v hip="$hip_cfg" -v bip="$bip_cfg" -v ele_mb="${ele_mb:-8}" '
-		function load_ports(str, arr, ranges,   n, a, i, r) {
+			-v hip="$hip_cfg" -v bip="$bip_cfg" -v hmac="$hmac_cfg" -v bmac="$bmac_cfg" \
+			-v ipmac="$ip_mac_map" -v ele_mb="${ele_mb:-8}" -v ele_proto="$ele_proto" '
+		function load_ports(str, arr, ranges,   n, a, i) {
 			gsub(/,/, " ", str)
 			n = split(str, a, " ")
 			for (i = 1; i <= n; i++) {
@@ -607,24 +622,35 @@ do_status_json() {
 			}
 			return 0
 		}
-		function load_ips(str, arr,   n, a, i) {
+		function load_set(str, arr, lower_flag,   n, a, i, v) {
 			gsub(/,/, " ", str)
 			n = split(str, a, " ")
-			for (i = 1; i <= n; i++) if (a[i] != "") arr[a[i]] = 1
+			for (i = 1; i <= n; i++) {
+				if (a[i] != "") {
+					v = lower_flag ? tolower(a[i]) : a[i]
+					arr[v] = 1
+				}
+			}
 		}
 		function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return s }
 		BEGIN {
 			load_ports(p7, p7m, p7r)
 			load_ports(p5, p5m, p5r)
 			load_ports(p1, p1m, p1r)
-			load_ips(hip, hipm)
-			load_ips(bip, bipm)
+			load_set(hip, hipm, 0)
+			load_set(bip, bipm, 0)
+			load_set(hmac, hmacm, 1)
+			load_set(bmac, bmacm, 1)
+			n_im = split(ipmac, im_lines, "\n")
+			for (i = 1; i <= n_im; i++) {
+				if (split(im_lines[i], kv, " ") == 2) ip2mac[kv[1]] = kv[2]
+			}
 			ele_lim = (ele_mb + 0) * 1048576
 		}
 		{
 			proto = $3
 			if (proto != "tcp" && proto != "udp" && proto != "icmp" && proto != "icmpv6") next
-			src = ""; dst = ""; sport = 0; dport = 0; obytes = 0; rbytes = 0; hw = 0; off = 0; mark = ""
+			src = ""; dst = ""; sport = 0; dport = 0; obytes = 0; rbytes = 0; hw = 0; off = 0
 			seen_src = 0; seen_bytes = 0
 			for (i = 4; i <= NF; i++) {
 				if ($i ~ /^src=/ && !seen_src) { src = substr($i, 5); seen_src = 1 }
@@ -635,19 +661,19 @@ do_status_json() {
 				else if ($i ~ /^bytes=/ && seen_bytes == 1) { rbytes = substr($i, 7) + 0; seen_bytes = 2 }
 				else if ($i == "[HW_OFFLOAD]") { hw = 1 }
 				else if ($i == "[OFFLOAD]") { off = 1 }
-				else if ($i ~ /^mark=/) { mark = substr($i, 6) }
 			}
 			if (src == "127.0.0.1" || dst == "127.0.0.1" || (obytes + rbytes) < 2048) next
+			smac = (src in ip2mac) ? ip2mac[src] : ""
+			dmac = (dst in ip2mac) ? ip2mac[dst] : ""
 			path = hw ? "PPE 硬卸载" : (off ? "Flow 软卸载" : "CPU / Honk")
+			ele_proto_ok = (proto == "tcp" || (ele_proto == "tcp_udp" && proto == "udp"))
 			q = "Q3 默认"
 			if (proto == "icmp" || proto == "icmpv6" || match_port(dport, p7m, p7r)) q = "Q7 控制(SP)"
-			else if ((src in hipm) || (dst in hipm) || match_port(dport, p5m, p5r)) q = "Q5 交互"
-			else if ((src in bipm) || (dst in bipm) || match_port(dport, p1m, p1r)) q = "Q1 低优"
-			else if (!hw && !off && ele_lim > 0 && obytes >= ele_lim) q = "Q1 沉降大流"
+			else if ((src in hipm) || (dst in hipm) || (smac in hmacm) || (dmac in hmacm) || match_port(dport, p5m, p5r)) q = "Q5 交互"
+			else if ((src in bipm) || (dst in bipm) || (smac in bmacm) || (dmac in bmacm) || match_port(dport, p1m, p1r)) q = "Q1 低优"
+			else if (!hw && !off && ele_lim > 0 && ele_proto_ok && obytes >= ele_lim) q = "Q1 沉降大流"
 
-			# 简单插入排序保留上行字节 Top 12
 			tot = obytes
-			pos = count + 1
 			if (count < 12) count++
 			else if (tot <= key[12]) next
 			for (j = count; j > 1 && tot > key[j-1]; j--) {
