@@ -41,7 +41,13 @@ git push origin hg5585f-cu
    `honk-ppe-gate.sh`）、AWAvenue 规则与脚本（`awavenue-*`、`/usr/share/awavenue`）、
    Tailscale 自定义 init 脚本、未使用的 SideStore 回环反射规则
    （`/etc/nftables.d/30-sidestore.nft`），以及 Vantage 主题/仪表盘全部文件
-   （`files/` 下约 950 KB、80 个文件）。
+   （`files/` 下约 950 KB、80 个文件）。同时从保留的 `luci-theme-lxinwrt`
+   包里删掉其独立 Dashboard 页（`root/usr/share/luci/menu.d/luci-theme-lxinwrt.json`、
+   `root/usr/share/rpcd/acl.d/luci-theme-lxinwrt.json`、
+   `htdocs/luci-static/resources/view/lxinwrt/dashboard.js`）：该页只适配 lxinwrt
+   主题、在 Bootstrap 下排版错乱，且菜单项 `admin/dashboard` 的 `order=1` 会抢占
+   首页；删除后菜单不再出现 Dashboard，首页回到标准 Status → Overview，
+   lxinwrt 主题本身仍保留可选。
 3. 删除 firewall4 的 `002-firewall4-add-honk-ppe-offload-gate.patch`
    （其余 001/003/004/005/006/007 补丁已实测可正常依次应用）。
 4. 清理 `99-custom-settings`、`sysupgrade.conf`、`ponwrt-net-tuning.sh` 等

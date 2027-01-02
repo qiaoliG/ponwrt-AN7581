@@ -40,6 +40,14 @@ rm -rf package/honk \
        package/luci-app-lucky \
        package/luci-theme-footstrap
 
+# 1b. lxinwrt theme: keep the theme selectable, but drop its standalone Dashboard
+#     (menu entry admin/dashboard has order 1, so it becomes the default home
+#     page; the view is styled for lxinwrt only and unreadable under Bootstrap).
+#     Without it the home page is the standard Status -> Overview page.
+rm -f package/luci-theme-lxinwrt/root/usr/share/luci/menu.d/luci-theme-lxinwrt.json \
+      package/luci-theme-lxinwrt/root/usr/share/rpcd/acl.d/luci-theme-lxinwrt.json \
+      package/luci-theme-lxinwrt/htdocs/luci-static/resources/view/lxinwrt/dashboard.js
+
 # 2. Overlay files: Honk / Sing-Box helper scripts, AWAvenue rules, Tailscale init,
 #    SideStore reflection rule, Vantage dashboard/theme files
 rm -f files/usr/bin/sb \

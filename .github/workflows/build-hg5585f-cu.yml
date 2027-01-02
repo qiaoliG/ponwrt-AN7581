@@ -233,6 +233,20 @@ jobs:
                 echo "  OK disabled: $svc"
               fi
             done
+            for f in usr/share/luci/menu.d/luci-theme-lxinwrt.json usr/share/rpcd/acl.d/luci-theme-lxinwrt.json www/luci-static/resources/view/lxinwrt/dashboard.js; do
+              if [ -e "$rootfs/$f" ]; then
+                echo "::error::lxinwrt standalone dashboard must not be in image: $f"
+                fail=1
+              else
+                echo "  OK absent: $f"
+              fi
+            done
+            if grep -rl '"admin/dashboard"' "$rootfs/usr/share/luci/menu.d" >/dev/null 2>&1; then
+              echo "::error::admin/dashboard menu entry still registered in: $(grep -rl '"admin/dashboard"' "$rootfs/usr/share/luci/menu.d")"
+              fail=1
+            else
+              echo "  OK no admin/dashboard menu entry"
+            fi
           fi
 
           if [ "$fail" -ne 0 ]; then
