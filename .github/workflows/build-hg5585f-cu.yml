@@ -35,7 +35,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Free build space
         run: |
@@ -75,20 +75,30 @@ jobs:
       - name: Prepare custom packages
         run: bash ./scripts/customize.sh
 
-      - name: Restore build cache
-        id: cache-restore
-        uses: actions/cache/restore@v5
+      - name: Restore ccache
+        id: cache-ccache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .ccache
+          key: ${{ env.BUILD_CACHE_PREFIX }}-ccache-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ env.BUILD_CACHE_PREFIX }}-ccache-
+            ${{ env.BUILD_CACHE_PREFIX }}-
+
+      - name: Restore host toolchain cache
+        id: cache-host
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
-            .ccache
             staging_dir/host*
             staging_dir/tool*
-          key: ${{ env.BUILD_CACHE_PREFIX }}-${{ github.sha }}-${{ hashFiles('variants/hg5585f-cu/apply.sh', 'configs/an7581.config', 'configs/release.config') }}
+          key: ${{ env.BUILD_CACHE_PREFIX }}-host-${{ hashFiles('tools/**', 'include/**', 'Makefile', 'rules.mk', 'Config.in') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            ${{ env.BUILD_CACHE_PREFIX }}-host-${{ hashFiles('tools/**', 'include/**', 'Makefile', 'rules.mk', 'Config.in') }}-
             ${{ env.BUILD_CACHE_PREFIX }}-
 
       - name: Prepare restored build cache
-        if: steps.cache-restore.outputs.cache-matched-key != ''
+        if: steps.cache-host.outputs.cache-matched-key != ''
         run: |
           find ./staging_dir -type d -name "stamp" -not -path "*target*" 2>/dev/null | while read -r DIR; do
             find "$DIR" -type f -exec touch {} +
@@ -111,15 +121,21 @@ jobs:
       - name: Compile firmware
         run: make -j"$(nproc)" || make -j1 V=s
 
-      - name: Save build cache
-        if: success() && steps.cache-restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
+      - name: Save ccache
+        if: success()
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .ccache
+          key: ${{ env.BUILD_CACHE_PREFIX }}-ccache-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save host toolchain cache
+        if: success()
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
-            .ccache
             staging_dir/host*
             staging_dir/tool*
-          key: ${{ env.BUILD_CACHE_PREFIX }}-${{ github.sha }}-${{ hashFiles('variants/hg5585f-cu/apply.sh', 'configs/an7581.config', 'configs/release.config') }}
+          key: ${{ env.BUILD_CACHE_PREFIX }}-host-${{ hashFiles('tools/**', 'include/**', 'Makefile', 'rules.mk', 'Config.in') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Organize output files
         run: |
@@ -135,7 +151,7 @@ jobs:
           ls -lh
 
       - name: Upload firmware artifacts
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: PonWrt-HG5585F-CU-clean-firmware
           path: output/*
@@ -143,7 +159,7 @@ jobs:
 
       - name: Upload firmware to GitHub Release
         if: github.ref == 'refs/heads/hg5585f-cu' && github.event.inputs.upload_release != 'false'
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:

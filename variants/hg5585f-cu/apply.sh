@@ -6,12 +6,16 @@
 #   bash variants/hg5585f-cu/apply.sh
 #
 # What it does (only inside the current build workspace, never commits):
-#   1. Removes Honk eBPF / Lucky / AWAvenue / Tailscale packages & overlay files.
+#   1. Removes Honk eBPF / Lucky / AWAvenue / Tailscale packages & overlay files,
+#      the unused SideStore reflection rule, the Vantage dashboard files and the
+#      Argon/Footstrap themes (Bootstrap + LxinWrt are kept).
 #   2. Drops the firewall4 honk-ppe-offload-gate patch (other patches stay).
 #   3. Cleans uci-defaults / sysupgrade.conf / tuning scripts of references to
-#      those removed stacks, and sets the default LAN IP to 192.168.0.1.
-#   4. Removes Honk-only kernel modules and eBPF/BTF options from the configs.
-#   5. Adds dnsproxy + luci-app-wechatpush (tty228 master) + cpufreq to the config.
+#      those removed stacks, sets the default LAN IP to 192.168.0.1 and the
+#      default LuCI theme to Bootstrap (LxinWrt stays selectable).
+#   4. Removes Honk-only kernel modules and eBPF/BTF options from the configs,
+#      plus redundant/legacy packages, and applies hardening overrides.
+#   5. Adds dnsproxy + luci-app-wechatpush (tty228, pinned commit) + cpufreq to the config.
 #   6. Patches include/image.mk so the image manifest is generated from the
 #      per-device rootfs (includes device-only packages missing upstream).
 #   7. Patches base-files default_postinst so ttyd / packet_steering /
@@ -33,42 +37,64 @@ rm -rf package/honk \
        package/luci-app-honk \
        package/luci-lib-daeuniverse \
        package/lucky \
-       package/luci-app-lucky
+       package/luci-app-lucky \
+       package/luci-theme-footstrap
 
-# 2. Overlay files: Honk / Sing-Box helper scripts, AWAvenue rules, Tailscale init
+# 2. Overlay files: Honk / Sing-Box helper scripts, AWAvenue rules, Tailscale init,
+#    SideStore reflection rule, Vantage dashboard/theme files
 rm -f files/usr/bin/sb \
       files/usr/bin/sb-bonk \
       files/usr/bin/sb-honk \
       files/usr/libexec/honk-ppe-gate.sh \
       files/usr/libexec/awavenue-ads.sh \
       files/etc/awavenue-whitelist.txt \
-      files/etc/init.d/tailscale
-rm -rf files/usr/share/awavenue
+      files/etc/init.d/tailscale \
+      files/etc/nftables.d/30-sidestore.nft \
+      files/etc/config/vantage \
+      files/etc/config/vantage_theme \
+      files/usr/lib/lua/luci/i18n/vantage.zh-cn.lmo \
+      files/usr/lib/lua/luci/i18n/vantage-theme.zh-cn.lmo \
+      files/usr/share/luci/menu.d/luci-app-vantage.json \
+      files/usr/share/rpcd/acl.d/luci-app-vantage.json \
+      files/usr/share/rpcd/acl.d/luci-theme-vantage.json \
+      files/usr/share/rpcd/ucode/luci.vantage \
+      files/www/luci-static/resources/menu-vantage.js
+rm -rf files/usr/share/awavenue \
+       files/usr/share/ucode/luci/template/themes/vantage \
+       files/www/luci-static/resources/vantage \
+       files/www/luci-static/resources/vantage-theme \
+       files/www/luci-static/resources/view/vantage \
+       files/www/luci-static/vantage
 
 # 3. firewall4: drop the honk PPE offload gate patch (004/007 still apply cleanly)
 rm -f package/network/config/firewall4/patches/002-firewall4-add-honk-ppe-offload-gate.patch
 
-# 4. WeChatPush: use tty228 upstream master (3.6.13+) instead of the older copy
+# 4. WeChatPush: pinned tty228 commit (3.6.13+) instead of the older copy
 #    bundled in the luci feed (3.6.12). Cloned into package/ so it wins over the
 #    feed; customize.sh drops the feed copy right after `feeds install -a`.
+#    Bump WP_COMMIT deliberately when upgrading; never track master implicitly.
+WP_REPO="https://github.com/tty228/luci-app-wechatpush.git"
+WP_COMMIT="e7d4d49b14f3755039cc236130afa7cfc65b1e09"
 if [ "${HG5585F_CU_SKIP_WECHATPUSH:-0}" != "1" ]; then
-    echo "=== [HG5585F-CU clean] Fetching luci-app-wechatpush (tty228 master) ==="
-    rm -rf package/luci-app-wechatpush
+    echo "=== [HG5585F-CU clean] Fetching luci-app-wechatpush (pinned ${WP_COMMIT}) ==="
     wp_ok=0
     for attempt in 1 2 3; do
-        if git clone --depth 1 https://github.com/tty228/luci-app-wechatpush.git package/luci-app-wechatpush; then
+        rm -rf package/luci-app-wechatpush
+        mkdir -p package/luci-app-wechatpush
+        if git -C package/luci-app-wechatpush init -q && \
+           git -C package/luci-app-wechatpush fetch --depth 1 "$WP_REPO" "$WP_COMMIT" && \
+           git -C package/luci-app-wechatpush checkout -q FETCH_HEAD; then
             wp_ok=1
             break
         fi
-        rm -rf package/luci-app-wechatpush
         sleep 3
     done
     if [ "$wp_ok" != "1" ] || [ ! -f package/luci-app-wechatpush/Makefile ]; then
-        echo "::error title=apply.sh::failed to clone tty228/luci-app-wechatpush"
+        echo "::error title=apply.sh::failed to fetch tty228/luci-app-wechatpush@${WP_COMMIT}"
         exit 1
     fi
     rm -rf package/luci-app-wechatpush/.github
-    echo "--> luci-app-wechatpush $(grep -m1 '^PKG_VERSION:=' package/luci-app-wechatpush/Makefile || true)"
+    echo "--> luci-app-wechatpush $(grep -m1 '^PKG_VERSION:=' package/luci-app-wechatpush/Makefile || true) @ ${WP_COMMIT}"
 fi
 
 echo "=== [HG5585F-CU clean] Patching shared config/scripts in workspace ==="
@@ -159,6 +185,30 @@ if "delete firewall.honk_ppe_gate" not in read_text(root / f):
         "uci -q delete firewall.proxy_wan 2>/dev/null || true\n"
         "uci -q delete firewall.honk_ppe_gate 2>/dev/null || true\n")
 
+# 1.2 Themes: upstream (06477a6+) defaults to LxinWrt and registers Vantage.
+#     Variant keeps LxinWrt selectable, drops Vantage/Argon, defaults to Bootstrap.
+sub(f,
+    "# 1.2 预置 LuCI 默认主题为 LxinWrt（零后台进程；平滑迁移旧 MaoFan 配置并保留 Vantage 可选）、提升 uhttpd 并发，并按需启用 HTTPS 监听（保持非强制跳转以兼容自定义 HTTP 端口）\n",
+    "# 1.2 预置 LuCI 默认主题为 Bootstrap（保留 LxinWrt 可选，移除 Vantage/Argon）、提升 uhttpd 并发，并按需启用 HTTPS 监听（保持非强制跳转以兼容自定义 HTTP 端口）\n")
+sub(f,
+    "set luci.themes.Vantage='/luci-static/vantage'\n"
+    "set luci.themes.LxinWrt='/luci-static/lxinwrt'\n"
+    "delete luci.themes.Maofan\n"
+    "UCIEOF\n"
+    "if [ -z \"$cur_theme\" ] || [ \"$cur_theme\" = \"/luci-static/maofan\" ] || [ \"$cur_theme\" = \"/luci-static/bootstrap\" ]; then\n"
+    "    uci -q set luci.main.mediaurlbase='/luci-static/lxinwrt'\n"
+    "fi\n",
+    "set luci.themes.LxinWrt='/luci-static/lxinwrt'\n"
+    "delete luci.themes.Maofan\n"
+    "delete luci.themes.Vantage\n"
+    "delete luci.themes.Argon\n"
+    "UCIEOF\n"
+    "case \"$cur_theme\" in\n"
+    "    \"\"|/luci-static/maofan|/luci-static/argon|/luci-static/vantage)\n"
+    "        uci -q set luci.main.mediaurlbase='/luci-static/bootstrap'\n"
+    "        ;;\n"
+    "esac\n")
+
 # 3. Tailscale default-off block -> removed entirely
 sub(f,
     "# 3. Tailscale 默认关闭且不开机自启（保留完整核心与 LuCI 入口，已登录配置的升级设备保持原状；抑制 stderr 刷屏）\n"
@@ -192,7 +242,18 @@ sub(f,
 
 sub(f,
     'for path in "/usr/bin/honk" "/usr/bin/honk-core" "/etc/honk" "/etc/config/honk" "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" "/etc/tailscale" "/etc/nftables.d/30-sidestore.nft" "/etc/awavenue-whitelist.txt" "/etc/awavenue-ads.disabled" "/etc/dnsmasq.d/90-awavenue-ads.conf"; do',
-    'for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" "/etc/nftables.d/30-sidestore.nft"; do')
+    'for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt"; do')
+
+# 8. dnsmasq default syslog logging + no /root/.wgetrc hsts override (variant:
+#    dnsmasq logs stay useful for troubleshooting; wget-ssl is not installed)
+sub(f,
+    "# 8. QWRT 经典性能调优：iperf3 测速绑定 Core 3、wget 证书防抖、dnsmasq 降噪\n",
+    "# 8. QWRT 经典性能调优：iperf3 测速绑定 Core 3（保留 dnsmasq 默认 syslog 日志）\n")
+sub(f,
+    "echo 'hsts=0' > /root/.wgetrc\n"
+    "sed -i '/log-facility/d' /etc/dnsmasq.conf 2>/dev/null\n"
+    "echo \"log-facility=/dev/null\" >> /etc/dnsmasq.conf\n",
+    "")
 
 # 15. Dropbear DirectInterface override (was only for Tailscale SSH) -> remove block
 sub(f,
@@ -219,6 +280,22 @@ if "# 17. 轻量 DNS 去广告" in t:
         raise SystemExit("[ERROR] failed to remove AWAvenue block")
     p.write_text(t2, encoding="utf-8", newline="")
 
+# 15b. Keep Dropbear bound to lan (default config already ships
+#      DirectInterface='lan'; restore it on devices where an old build removed it)
+t = read_text(p)
+if "# 15b. 绑定 Dropbear 到 lan" not in t:
+    idx = t.rfind("\nexit 0")
+    if idx == -1:
+        raise SystemExit("[ERROR] exit 0 anchor missing in 99-custom-settings")
+    t = t[:idx] + (
+        "\n# 15b. 绑定 Dropbear 到 lan（默认配置已含 DirectInterface='lan'，升级设备若被删则补回）\n"
+        "if uci -q get dropbear.main >/dev/null 2>&1 && [ -z \"$(uci -q get dropbear.main.DirectInterface)\" ]; then\n"
+        "    uci -q set dropbear.main.DirectInterface='lan'\n"
+        "    uci -q commit dropbear\n"
+        "fi\n"
+    ) + t[idx:]
+    p.write_text(t, encoding="utf-8", newline="")
+
 # ---------------------------------------------------------------------------
 # files/etc/sysupgrade.conf
 # ---------------------------------------------------------------------------
@@ -226,7 +303,8 @@ p = root / "files/etc/sysupgrade.conf"
 lines = read_text(p).splitlines(keepends=True)
 drop = {
     "/usr/bin/honk", "/usr/bin/honk-core", "/etc/honk", "/etc/config/honk",
-    "/etc/tailscale", "/etc/awavenue-whitelist.txt", "/etc/awavenue-ads.disabled",
+    "/etc/tailscale", "/etc/nftables.d/30-sidestore.nft",
+    "/etc/awavenue-whitelist.txt", "/etc/awavenue-ads.disabled",
     "/etc/dnsmasq.d/90-awavenue-ads.conf",
 }
 new_lines = [ln for ln in lines if ln.strip() not in drop]
@@ -282,6 +360,33 @@ sub("files/etc/config/airoha_hwqos",
     "\toption prio5_dport '22 3389 41641'",
     "# WRR 高权重（队列 5）：高交互管理/隧道端口（如 SSH / RDP / WireGuard）\n"
     "\toption prio5_dport '22 3389'")
+# hwqos script fallback default must match the UCI default above
+sub("files/usr/libexec/airoha-hwqos.sh",
+    'config_get p5 main prio5_dport "22 3389 41641"',
+    'config_get p5 main prio5_dport "22 3389"')
+
+# backup-fiberhome-pon.sh: keep the plaintext LOID/SN memo root-only (0600)
+f_bak = "files/usr/sbin/backup-fiberhome-pon.sh"
+if "umask 077" not in read_text(root / f_bak):
+    sub(f_bak,
+        'PON_CONF="/etc/config/pon"\n',
+        'umask 077\n\nPON_CONF="/etc/config/pon"\n')
+sub(f_bak,
+    'INFO\n\n# 将烽火配置文件写入 sysupgrade.conf',
+    'INFO\nchmod 600 "$INFO_FILE"\n\n# 将烽火配置文件写入 sysupgrade.conf')
+
+# 50-fw4-bridge-reload: skip when firewall is disabled / flow offloading is off,
+# and detach stdin/stdout/stderr like fw4-offload-check.sh does.
+f_br = "files/etc/hotplug.d/net/50-fw4-bridge-reload"
+if "flow_offloading" not in read_text(root / f_br):
+    sub(f_br,
+        'nft list flowtable bridge fw4 fb 2>/dev/null | grep -qw "\\"${DEVICENAME}\\"" && exit 0\n\n(\n',
+        '/etc/init.d/firewall enabled 2>/dev/null || exit 0\n'
+        '[ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || exit 0\n\n'
+        'nft list flowtable bridge fw4 fb 2>/dev/null | grep -qw "\\"${DEVICENAME}\\"" && exit 0\n\n(\n')
+sub(f_br,
+    '\t/etc/init.d/firewall reload >/dev/null 2>&1\n) &\n',
+    '\t/etc/init.d/firewall reload >/dev/null 2>&1\n) </dev/null >/dev/null 2>&1 &\n')
 
 # ---------------------------------------------------------------------------
 # Generate variant configs from upstream configs at build time.
@@ -304,6 +409,40 @@ REMOVED_PKGS = {
     # Tailscale
     "tailscale", "luci-app-tailscale-community",
     "luci-i18n-tailscale-community-zh-cn",
+    # Themes: keep luci-theme-bootstrap + luci-theme-lxinwrt only
+    "luci-theme-argon", "luci-app-argon-config", "luci-i18n-argon-config-zh-cn",
+    "luci-theme-footstrap", "luci-theme-maofan",
+    "luci-app-maofan", "maofan-data", "maofan-stun",
+    # Redundant / replaced / legacy packages
+    "ethtool",                       # ethtool-full (VARIANT full) is kept; the tiny variant CONFLICTS with it
+    "msd_lite", "luci-app-msd_lite", "luci-i18n-msd_lite-zh-cn",
+    "yq",                            # only used by Nikki (not shipped)
+    "wget-ssl",                      # curl covers ddns-scripts-cloudflare + wechatpush
+    "luci-app-diskman", "luci-i18n-diskman-zh-cn",
+    "kmod-crypto-des",               # weak cipher, no consumer left in this variant
+    "kmod-crypto-user",
+    "kmod-mtd-rw",                   # writing read-only MTD (bootloader/factory) is not needed
+    "dnsmasq_full_tftp",             # dnsmasq-full sub-options (TFTP server / authoritative DNS)
+    "dnsmasq_full_auth",
+}
+# Explicit symbol overrides (applied to the generated device config after filtering).
+OVERRIDES = {
+    # Dropbear hardening. DirectInterface='lan' is already the ImmortalWrt default
+    # (99-custom-settings 15b restores it on upgraded devices).
+    "CONFIG_DROPBEAR_LEGACY_COMPAT": "n",       # drops 3DES/SHA1/DSS/DH-group1 legacy algos
+    "CONFIG_DROPBEAR_SVR_AGENTFWD": "n",
+    "CONFIG_DROPBEAR_SVR_REMOTETCPFWD": "n",
+    "CONFIG_DROPBEAR_AUTH_TIMEOUT": "60",
+    "CONFIG_DROPBEAR_MAX_AUTH_TRIES": "3",
+    # Toolchain hardening: strong stack protector (kernel + userland) and FORTIFY level 2.
+    # NOTE: CONFIG_KERNEL_STACKPROTECTOR / KERNEL_STACKPROTECTOR_STRONG are derived
+    # symbols; the real selectors are the KERNEL_CC_STACKPROTECTOR_* choice below.
+    "CONFIG_PKG_CC_STACKPROTECTOR_REGULAR": "n",
+    "CONFIG_PKG_CC_STACKPROTECTOR_STRONG": "y",
+    "CONFIG_KERNEL_CC_STACKPROTECTOR_REGULAR": "n",
+    "CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG": "y",
+    "CONFIG_PKG_FORTIFY_SOURCE_1": "n",
+    "CONFIG_PKG_FORTIFY_SOURCE_2": "y",
 }
 REMOVED_KERNEL_OPTS = {
     "CONFIG_KERNEL_DEBUG_INFO", "CONFIG_KERNEL_DEBUG_INFO_BTF",
@@ -323,6 +462,20 @@ def filter_removed(t):
         m = kopt_re.match(s)
         if m:
             out.append(f"# {m.group(1)} is not set\n")
+            continue
+        out.append(ln)
+    return "".join(out)
+
+def apply_overrides(t):
+    """Force explicit symbol values (y / n / string) on existing config lines."""
+    out = []
+    for ln in t.splitlines(keepends=True):
+        s = ln.rstrip("\r\n")
+        m = re.match(r"^(?:# )?(CONFIG_[A-Za-z0-9_]+)(?:=| is not set)", s)
+        if m and m.group(1) in OVERRIDES:
+            k = m.group(1)
+            v = OVERRIDES[k]
+            out.append(f"{k}={v}\n" if v != "n" else f"# {k} is not set\n")
             continue
         out.append(ln)
     return "".join(out)
@@ -357,7 +510,7 @@ for ln in dev_src.splitlines(keepends=True):
         inserted = True
 if not inserted:
     raise SystemExit("[ERROR] CONFIG_TARGET_PER_DEVICE_ROOTFS=y not found in configs/an7581.config")
-dev_cfg = filter_removed("".join(out))
+dev_cfg = apply_overrides(filter_removed("".join(out)))
 (outdir / "hg5585f-cu.config").write_text(dev_cfg, encoding="utf-8", newline="")
 
 # --- 2) release config from configs/release.config ---
@@ -393,7 +546,7 @@ EXTRA = (
     "# ---------------------------------------------------------\n"
     "# AdGuard dnsproxy (DoH/DoT/DoQ/DNSCrypt DNS proxy, UCI /etc/config/dnsproxy)\n"
     "CONFIG_PACKAGE_dnsproxy=y\n"
-    "# WeChat / Telegram / Mail push notifications (tty228/luci-app-wechatpush master)\n"
+    "# WeChat / Telegram / Mail push notifications (tty228/luci-app-wechatpush, pinned commit)\n"
     "CONFIG_PACKAGE_luci-app-wechatpush=y\n"
     "CONFIG_PACKAGE_luci-i18n-wechatpush-zh-cn=y\n"
     "# CPU frequency scaling tool (package/emortal/cpufreq): makes the ondemand\n"
@@ -492,15 +645,29 @@ if MARK not in t:
     (root / fb).write_text(t, encoding="utf-8", newline="")
 
 # ---------------------------------------------------------------------------
-# scripts/customize.sh: drop the luci feed copy of luci-app-wechatpush after
-# `feeds install -a`, so only the tty228 clone in package/ is built.
+# scripts/customize.sh:
+#   1) drop the footstrap clone (variant ships bootstrap + lxinwrt only)
+#   2) drop the luci feed copy of luci-app-wechatpush after `feeds install -a`,
+#      so only the pinned tty228 checkout in package/ is built.
 # ---------------------------------------------------------------------------
 csh = "scripts/customize.sh"
 t = read_text(root / csh)
+if "# 3. 集成 Kahen 精华：luci-theme-footstrap" in t:
+    t2, n = re.subn(
+        r"\n# 3\. 集成 Kahen 精华：luci-theme-footstrap.*?(?=\n# 3\.1 )",
+        "\n",
+        t,
+        count=1,
+        flags=re.S,
+    )
+    if n != 1:
+        raise SystemExit("[ERROR] failed to cut footstrap clone from scripts/customize.sh")
+    t = t2
+    (root / csh).write_text(t, encoding="utf-8", newline="")
 MARK = "# [HG5585F-CU] drop older luci feed copy of luci-app-wechatpush"
 if MARK not in t:
     t = t.rstrip("\n") + "\n\n" + (
-        MARK + " (we ship tty228 master in package/)\n"
+        MARK + " (we ship a pinned tty228 commit in package/)\n"
         "rm -rf ./package/feeds/luci/luci-app-wechatpush\n"
         "rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true\n"
     )

@@ -30,30 +30,46 @@ git push origin hg5585f-cu
 > 与该 workflow 文件本身。纯同步上游的合并提交不会触发编译；如需为新的上游
 > 代码出固件，请在本目录留一处说明改动（或手动 workflow_dispatch）。
 
-当前已同步上游 `master` 至 `667fbe7`（`8b0d59e`/`47c807b`/`667fbe7`，含 `999-06`
-GDM3/4 MBI TX 死锁与 XFI 复位修复，即 2.5G 口 `lan1 down/up` 相关修复）。
+当前已同步上游 `master` 至 `06477a6`（LxinWrt 主题替代 MaoFan、CPU 核心温度口径对齐；
+上一基线 `667fbe7` 含 `999-06` GDM3/4 MBI TX 死锁与 XFI 复位修复）。
 
 ## 构建时做了什么
 
 1. 删除 `package/honk`、`package/luci-app-honk`、`package/luci-lib-daeuniverse`、
-   `package/lucky`、`package/luci-app-lucky`。
+   `package/lucky`、`package/luci-app-lucky`、`package/luci-theme-footstrap`。
 2. 删除 overlay 中 Honk / Sing-Box 脚本（`sb`、`sb-bonk`、`sb-honk`、
    `honk-ppe-gate.sh`）、AWAvenue 规则与脚本（`awavenue-*`、`/usr/share/awavenue`）、
-   Tailscale 自定义 init 脚本。
+   Tailscale 自定义 init 脚本、未使用的 SideStore 回环反射规则
+   （`/etc/nftables.d/30-sidestore.nft`），以及 Vantage 主题/仪表盘全部文件
+   （`files/` 下约 950 KB、80 个文件）。
 3. 删除 firewall4 的 `002-firewall4-add-honk-ppe-offload-gate.patch`
    （其余 001/003/004/005/006/007 补丁已实测可正常依次应用）。
 4. 清理 `99-custom-settings`、`sysupgrade.conf`、`ponwrt-net-tuning.sh` 等
-   脚本中的 Honk / Lucky / AWAvenue / Tailscale 配置与引用。
+   脚本中的 Honk / Lucky / AWAvenue / Tailscale / SideStore 配置与引用；
+   主题默认改为 Bootstrap（保留 LxinWrt 可选，删除 Vantage/Argon 主题项）；
+   移除 `log-facility=/dev/null` 与 `/root/.wgetrc`（恢复 dnsmasq 默认 syslog 日志）；
+   移除 Dropbear 的 `DirectInterface` 删除段并兜底绑定 `lan`。
 5. 默认 LAN 地址设为 `192.168.0.1/24`（与 `config_generate` 生成的
    `192.168.1.1/24` 格式一致；仅当仍为出厂默认 `192.168.1.1` 时生效）。
 6. 由上游配置生成 `.build/hg5585f-cu.config` 与 `.build/release.config`：
    - 设备只保留 `fiberhome_hg5585f-cu`；
    - 关闭 Honk 专用内核 BTF/eBPF/KPROBES 选项与代理专用 kmod；
-   - 移除 Honk / Lucky / AWAvenue / Tailscale 相关软件包。
+   - 移除 Honk / Lucky / AWAvenue / Tailscale 相关软件包；
+   - 主题只保留 `luci-theme-bootstrap` 与 `luci-theme-lxinwrt`（移除
+     `luci-theme-argon`、`luci-theme-footstrap` 等）；
+   - 移除冗余/遗留包：`ethtool`（保留 `ethtool-full`，二者为互斥 variant）、
+     `msd_lite`/`luci-app-msd_lite`、`yq`、`wget-ssl`（`curl` 已覆盖 ddns 与
+     wechatpush）、`luci-app-diskman` 及其自动依赖、`kmod-crypto-des`、
+     `kmod-crypto-user`、`kmod-mtd-rw`、`dnsmasq_full_tftp`、`dnsmasq_full_auth`；
+   - 加固覆盖：内核/用户态强栈保护（`KERNEL_CC_STACKPROTECTOR_STRONG` /
+     `PKG_CC_STACKPROTECTOR_STRONG`）、`FORTIFY_SOURCE=2`、Dropbear 关闭
+     `LEGACY_COMPAT`/`SVR_AGENTFWD`/`SVR_REMOTETCPFWD`、`AUTH_TIMEOUT=60`、
+     `MAX_AUTH_TRIES=3`。
 7. 追加本变体额外插件（见下节）。
-8. 克隆 `tty228/luci-app-wechatpush` 最新 `master` 到 `package/`，并在
-   `customize.sh` 末尾删除 `feeds install -a` 产生的旧版 feed 副本
-   （luci feed 里是 3.6.12，缺少 2026-10 的 fw4/黑名单转发修复）。
+8. 拉取 `tty228/luci-app-wechatpush` 固定提交
+   `e7d4d49b14f3755039cc236130afa7cfc65b1e09`（3.6.13）到 `package/`，并在
+   `customize.sh` 中删除 `feeds install -a` 产生的旧版 feed 副本、切掉 footstrap
+   克隆段（luci feed 里是 3.6.12，缺少 2026-10 的 fw4/黑名单转发修复）。
 9. 补丁 `include/image.mk`：`TARGET_PER_DEVICE_ROOTFS=y` 时设备专属包只装在
    per-device rootfs（`$(KDIR)/target-dir-*`）里，而上游 `Image/Manifest` 从
    `TARGET_DIR_ORIG` 取清单，会漏掉 `airoha-en7581-mt7916-npu-firmware`、
@@ -79,16 +95,24 @@ GDM3/4 MBI TX 死锁与 XFI 复位修复，即 2.5G 口 `lan1 down/up` 相关修
     另外在 `package/base-files/files/lib/functions.sh` 的 `default_postinst`
     里也跳过这四个服务的构建期 `enable`（双保险，安装阶段就不会生成链接）。
     `99-custom-settings` 里的对应 `disable` 语句保留，作为升级场景的兜底。
+11. 安全/健壮性小修：`backup-fiberhome-pon.sh` 开头 `umask 077` 并对
+    `/etc/fiberhome_pon_info.txt`（含明文 LOID/SN）补 `chmod 600`；
+    `airoha-hwqos.sh` 的 `prio5_dport` fallback 默认值去掉 Tailscale 端口 41641；
+    `50-fw4-bridge-reload` 增加 `firewall enabled` 与 `flow_offloading=1` 检查，
+    并把后台子 shell 的 stdin/stdout/stderr 重定向到 `/dev/null`。
+12. CI：所有 Action 固定到 commit SHA；缓存拆分为 ccache（按 run 轮转、始终恢复
+    最新）与宿主工具链（key 由 `tools/**`、`include/**`、`Makefile`、`rules.mk`、
+    `Config.in` 内容哈希决定），不再使用会永远失配的 `github.sha` 精确 key。
 
 ## 额外插件
 
 | 插件 | 配置项 | 来源 |
 | --- | --- | --- |
 | AdGuard dnsproxy | `CONFIG_PACKAGE_dnsproxy=y` | immortalwrt/packages `net/dnsproxy`（仅命令行 + procd init + `/etc/config/dnsproxy`，默认未启用；feeds 内无官方 LuCI 页面） |
-| wechatpush | `CONFIG_PACKAGE_luci-app-wechatpush=y` + `luci-i18n-wechatpush-zh-cn` | 直接克隆 `https://github.com/tty228/luci-app-wechatpush` master（当前 3.6.13），自动带上 `iputils-arping`、`curl`、`jq`、`bash`、`luci-lua-runtime` 依赖；流量统计/硬盘/宿主机检测子选项保持默认关闭 |
+| wechatpush | `CONFIG_PACKAGE_luci-app-wechatpush=y` + `luci-i18n-wechatpush-zh-cn` | 拉取 `https://github.com/tty228/luci-app-wechatpush` 固定提交 `e7d4d49b14f3`（3.6.13，升级时显式改 `WP_COMMIT`），自动带上 `iputils-arping`、`curl`、`jq`、`bash`、`luci-lua-runtime` 依赖；流量统计/硬盘/宿主机检测子选项保持默认关闭 |
 | CPU 调频 cpufreq | `CONFIG_PACKAGE_cpufreq=y` | 上游仓库自带 `package/emortal/cpufreq` 但 `configs/an7581.config` 默认未启用；内核 `an7581/config-6.18` 已内置 `ARM_AIROHA_SOC_CPUFREQ` 与 `CPU_FREQ_DEFAULT_GOV_ONDEMAND`。启用后 `10-cpufreq` 与 `99-custom-settings` 第 10 段生效（ondemand 500MHz–1.2GHz），`luci-app-airoha-npu` 的 CPU 频率页面保存到 `/etc/config/cpufreq` 也能开机重放 |
 | DDNS + Cloudflare | `ddns-scripts`、`ddns-scripts-cloudflare`、`luci-app-ddns`、`luci-i18n-ddns-zh-cn` | 上游 `configs/release.config` 已自带（`ddns-scripts-services` 由依赖自动选中） |
-| Bootstrap 主题 | `luci-theme-bootstrap` | 上游 `configs/an7581.config` 已为 `=y`，无需额外改动；固件默认主题仍是 Maofan（`luci.main.mediaurlbase`） |
+| 主题 | `luci-theme-bootstrap`、`luci-theme-lxinwrt` | 默认 `luci.main.mediaurlbase=/luci-static/bootstrap`，保留上游新增的 LxinWrt 可选；Argon、Footstrap、Vantage 及仪表盘已移除 |
 
 ## 使用
 
@@ -114,6 +138,9 @@ bash variants/hg5585f-cu/apply.sh
 | Lucky | `lucky`、`luci-app-lucky` |
 | AWAvenue | `awavenue-ads.sh`、`awavenue-whitelist.txt`、`/usr/share/awavenue/` 规则、`99-custom-settings` 中的应用与 cron 任务 |
 | Tailscale | `tailscale`、`luci-app-tailscale-community`、i18n 包、自定义 `/etc/init.d/tailscale`、默认关闭逻辑与调优脚本中的 tailscale0/cgroup 引用 |
+| 其他主题 | `luci-theme-argon`、`luci-theme-footstrap`、Vantage 全部 `files/` 文件（配置、lmo、菜单/ACL、ucode、模板、静态资源与仪表盘 JS）、`99-custom-settings` 中的 Vantage 主题项 |
+| SideStore 规则 | `/etc/nftables.d/30-sidestore.nft`（无 iif/proto 限制的 `10.7.0.1` 回环反射 + `notrack`）及 `sysupgrade.conf`、`99-custom-settings` 中的引用 |
+| 冗余/遗留软件包 | `ethtool`（与 `ethtool-full` 冲突）、`msd_lite`/`luci-app-msd_lite`、`yq`、`wget-ssl`、`luci-app-diskman`、`kmod-crypto-des`、`kmod-crypto-user`、`kmod-mtd-rw`、`dnsmasq_full_tftp`、`dnsmasq_full_auth` |
 
 > 说明：`kmod-wireguard`、`kmod-tcp-bbr`、`kmod-sched-cake/ets`、`tc-tiny`、`ip-full`、
 > `curl`、`ca-bundle` 等通用网络/调优依赖保留。`fiberhome_hg5585f-cu-usb-sfp`
