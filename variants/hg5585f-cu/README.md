@@ -57,7 +57,11 @@ git push origin hg5585f-cu
    （脚本自保留的 `backup/restore-fiberhome-pon.sh`、`/etc/nftables.d/30-sidestore.nft`
    以及已移除的 honk / tailscale / awavenue 路径），同时删除被旧备份还原回来的
    `30-sidestore.nft`（否则 fw4 仍会加载），并用 `/rom` 中的新固件版本覆盖被旧备份
-   tar 还原覆盖的 PON 脚本；删除旧版固件预置的 IPTV
+   tar 还原覆盖的 PON 脚本；把运行时生成的 `/etc/iptv.nft` 纳入 `sysupgrade.conf`
+   保留列表（`files/etc/sysupgrade.conf` 与开机 9c 段），若升级后该文件缺失
+   （`preserve_config=1` 时 `iptv-apply` 不会重建，fw4 报 `unreachable path`），
+   开机时按当前 IPTV 配置补回 bridge 过滤规则（含丢弃本机 IGMP 的 `output` 链）；
+   删除旧版固件预置的 IPTV
    段（`pon0.45`/`pon0.50` 桥端口、`br_iptv`、`169.254.50.2` 的 `iptv` 接口及
    `firewall.iptv`/`allow_iptv_igmp`/`allow_iptv_mcast`）——它们与 OLT 实际
    VLAN（41/43/46）及 PonWrt LuCI IPTV 页面（VLAN 43 → `ct-iptv-svc` +

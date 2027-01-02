@@ -338,6 +338,56 @@ if "# 9b. 清理 sysupgrade.conf 中旧版残留条目" not in read_text(root / 
         "done\n"
         'for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt"; do\n')
 
+# 9c. Keep /etc/iptv.nft across sysupgrade and regenerate it when missing.
+#     The PonWrt IPTV page (iptv-apply) generates /etc/iptv.nft at runtime, so
+#     it is not in the image; with preserve_config=1 it also skips rebuilding
+#     it, so after an upgrade the firewall.luci_iptv include pointed to a
+#     missing file ("specifies unreachable path '/etc/iptv.nft'"). Add it to
+#     sysupgrade.conf and, if it is still missing while an IPTV bridge is
+#     configured, rebuild the bridge filter from the current config (including
+#     the output chain that keeps the router's own IGMP off the OLT).
+if "# 9c. 保护 IPTV 桥接过滤规则" not in read_text(root / f):
+    sub(f,
+        'for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt"; do\n',
+        "# 9c. 保护 IPTV 桥接过滤规则 /etc/iptv.nft：纳入 sysupgrade 保留，丢失时按当前配置补回（preserve_config=1 时 iptv-apply 不会重建）\n"
+        "if ! grep -q \"^/etc/iptv\\\\.nft$\" \"$SYSUPGRADE_CONF\" 2>/dev/null; then\n"
+        "    echo \"/etc/iptv.nft\" >> \"$SYSUPGRADE_CONF\"\n"
+        "fi\n"
+        "if [ ! -s /etc/iptv.nft ] && [ -n \"$(uci -q get network.luci_iptv_bridge)\" ]; then\n"
+        "    _iptv_lan=\"$(uci -q get iptv.config.lan_port)\"\n"
+        "    [ -n \"$_iptv_lan\" ] || _iptv_lan=\"lan4\"\n"
+        "    _iptv_ip=\"$(uci -q get network.luci_iptv.ipaddr)\"\n"
+        "    _iptv_ip=\"${_iptv_ip%%/*}\"\n"
+        "    {\n"
+        "        echo \"# Flush the table so repeated firewall reloads use the current rules.\"\n"
+        "        echo \"table bridge iptv\"\n"
+        "        echo \"flush table bridge iptv\"\n"
+        "        echo \"\"\n"
+        "        echo \"table bridge iptv {\"\n"
+        "        echo \"    chain iptv_forward {\"\n"
+        "        echo \"        iifname \\\"$_iptv_lan\\\" oifname \\\"ct-iptv-svc\\\" counter accept\"\n"
+        "        echo \"        iifname \\\"ct-iptv-svc\\\" oifname \\\"$_iptv_lan\\\" counter accept\"\n"
+        "        echo \"        counter drop comment \\\"drop-other-iptv-bridge-traffic\\\"\"\n"
+        "        echo \"    }\"\n"
+        "        if [ -n \"$_iptv_ip\" ]; then\n"
+        "            echo \"\"\n"
+        "            echo \"    chain output {\"\n"
+        "            echo \"        type filter hook output priority filter; policy accept;\"\n"
+        "            echo \"        ip protocol igmp ip saddr $_iptv_ip counter drop comment \\\"keep-router-igmp-local\\\"\"\n"
+        "            echo \"    }\"\n"
+        "        fi\n"
+        "        echo \"\"\n"
+        "        echo \"    chain forward {\"\n"
+        "        echo \"        type filter hook forward priority filter; policy accept;\"\n"
+        "        echo \"        meta ibrname \\\"br-iptv\\\" jump iptv_forward\"\n"
+        "        echo \"    }\"\n"
+        "        echo \"}\"\n"
+        "    } > /etc/iptv.nft\n"
+        "    chmod 0644 /etc/iptv.nft\n"
+        "    nft -c -f /etc/iptv.nft >/dev/null 2>&1 || rm -f /etc/iptv.nft\n"
+        "fi\n"
+        'for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt"; do\n')
+
 # 8. dnsmasq default syslog logging + no /root/.wgetrc hsts override (variant:
 #    dnsmasq logs stay useful for troubleshooting; wget-ssl is not installed)
 sub(f,
@@ -416,6 +466,10 @@ drop = {
     "/etc/dnsmasq.d/90-awavenue-ads.conf",
 }
 new_lines = [ln for ln in lines if ln.strip() not in drop]
+if "/etc/iptv.nft" not in [ln.strip() for ln in new_lines]:
+    if new_lines and not new_lines[-1].endswith("\n"):
+        new_lines[-1] += "\n"
+    new_lines.append("/etc/iptv.nft\n")
 if new_lines != lines:
     p.write_text("".join(new_lines), encoding="utf-8", newline="")
 
