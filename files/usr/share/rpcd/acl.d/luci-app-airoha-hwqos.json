@@ -1,0 +1,28 @@
+{
+	"luci-app-airoha-hwqos": {
+		"description": "Grant access to Airoha native hardware QoS (QDMA HTB/ETS + PPE QID)",
+		"read": {
+			"uci": [ "airoha_hwqos" ],
+			"ubus": {
+				"file": [ "exec" ]
+			},
+			"file": {
+				"/usr/libexec/airoha-hwqos.sh status-json": [ "exec" ],
+				"/usr/libexec/airoha-hwqos.sh status": [ "exec" ],
+				"/usr/libexec/airoha-hwqos.sh log": [ "exec" ]
+			}
+		},
+		"write": {
+			"uci": [ "airoha_hwqos" ],
+			"ubus": {
+				"file": [ "exec" ]
+			},
+			"file": {
+				"/usr/libexec/airoha-hwqos.sh start": [ "exec" ],
+				"/usr/libexec/airoha-hwqos.sh stop": [ "exec" ],
+				"/usr/libexec/airoha-hwqos.sh reload": [ "exec" ],
+				"/usr/libexec/airoha-hwqos.sh clear-log": [ "exec" ]
+			}
+		}
+	}
+}

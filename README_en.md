@@ -76,21 +76,24 @@ ssh root@192.168.1.1 "sysupgrade -T /tmp/sysupgrade.itb"
 ssh root@192.168.1.1 "/sbin/sysupgrade /tmp/sysupgrade.itb"
 ```
 
-### Optional: Native Hardware QoS (`airoha-hwqos`, Disabled by Default)
+### Optional: Native Hardware QoS v2 (`airoha-hwqos` + LuCI One-Click Panel, Disabled by Default)
 
 > [!NOTE]
-> **Live HG5585F-CT Validation & Design Boundaries**
-> - **Disabled by default** (`enabled='0'` in `/etc/config/airoha_hwqos`); when disabled, patch `999-05` is a strict no-op.
+> **All-Profile Support, Live HG5585F-CT Validation & v2 Guardrails**
+> - **Device scope & LuCI UI**: Works across **all 16 AN7581 PON profiles** (and AN7583 PON targets) with zero background daemon; manage via LuCI **Network -> 硬件 QoS** (one-click toggle, 88% steady-rate calculator, live QDMA/queue counters) or CLI. Disabled by default (`enabled='0'`, strict no-op when off).
 > - **Measured results** (50M subscribed uplink with ~56 Mbps steady average, `upload_mbit=48`): both `HTB` and `ETS` offload cleanly (`QDMA1_CHAN_QOS_MODE: 0x11111111 → 0x11111131`) alongside PPE hardware forwarding and Honk with zero downlink loss (`557–869 Mbps`); under 16-flow saturated upload, uplink responsiveness improves **4.36× (`81 → 353 RPM`, `736 → 170 ms`)**, HTTP loaded latency drops **81.5% (`2.10 s → 388 ms`)**, and Q7 strict-priority ICMP stays at **`p50=8.4 ms / p95=9.7 ms`**.
-> - **Calibrating `upload_mbit`**: ISP BRAS burst buckets inflate 1–2s speedtest readings; set `upload_mbit` to **85%–90% of the 15–20s steady-state uplink average** (e.g. `48` for ~56 Mbps steady).
-> - **Why QDMA1 hardware WRED stays off**: live tests on the 4K SRAM QDMA1 pool with both `0.8%–14.9%` (QDMA0 profile) and ultra-gentle `0.4%–3.1%` WRED showed flow-blind random drops hitting new TCP SYN handshakes (triggering multi-second RTO stalls down to `45–47 RPM`). Keeping default `TXQ_CNGST=0xE00700FA` + `DYN_QUEUE_THR=0x08000020` and isolating interactive traffic across hardware queues (`prio7_dport` / `prio5_dport` / optional `prio3_dport`) delivers the best real-world latency.
-> - **Safety guards**: if the OLT places the data T-CONT on **QDMA channel 0** (shared with OMCI/OAM), shaping is refused by default; keep **`prio7_dport` (SP)** strictly for low-rate control ports (DNS/NTP/ICMP) to avoid starving default queues; existing PPE-bound flows keep their old QID until aged out.
+> - **All-odd midpoint queue hierarchy & proxy elephant demotion**: Uses **`Q7 (Control SP + per-bucket rate fuse) > Q5 (Interactive WRR) > Q3 (Default midpoint anchor) > Q1 (Bulk low-weight WRR)`** to avoid patch `708` zero/even sentinels while keeping `7>5>3>1` strictly monotonic on LAN default-SP channels (zero downlink priority inversion). Supports host/port/DSCP-CS1 bulk steering plus monotonic `Q3 → Q1` demotion (default `8 MiB`, zero TCP reordering) for non-PPE Honk (`dae0`) / local egress elephant uploads.
+> - **Why QDMA1 hardware WRED stays off**: live tests on the 4K SRAM QDMA1 pool with both `0.8%–14.9%` and `0.4%–3.1%` WRED showed flow-blind random drops hitting new TCP SYN handshakes (`45–47 RPM`); wire DSCP/ECN bits are never modified.
+> - **Safety guards**: QDMA channel 0 (shared with OMCI/OAM) is refused by default; `prio7_dport` strips heavy ports (`80/443`) and falls back to `Q5` on burst overflow without packet loss; custom WAN VLAN `0:X` 802.1p egress mappings are auto-synced and restored on stop.
 
 ```bash
+# Option 1: Open LuCI -> Network -> 硬件 QoS for one-click toggle & live telemetry
+# Option 2: CLI
 uci set airoha_hwqos.main.enabled=1
 uci set airoha_hwqos.main.upload_mbit=48
-# Optional: assign medium-high WRR queue 3 to low/mid-rate interactive ports (e.g. gaming/VoIP)
-# uci set airoha_hwqos.main.prio3_dport='27015-27050'
+# Optional: steer gaming ports to Q5 and NAS/downloader IP to Q1 bulk
+# uci set airoha_hwqos.main.prio5_dport='22 3389 41641 27015-27050'
+# uci set airoha_hwqos.main.bulk_ip='192.168.1.200'
 uci commit airoha_hwqos
 /usr/libexec/airoha-hwqos.sh start
 /usr/libexec/airoha-hwqos.sh status

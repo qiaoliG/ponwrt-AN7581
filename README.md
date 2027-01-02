@@ -101,7 +101,7 @@
   * `99-custom-settings` 默认禁用上游 `airoha-irq-affinity` 与 `ponwrt-net-tune` 避免规则冲突，统一由 `/usr/libexec/ponwrt-net-tuning.sh` + `/usr/libexec/mt7916-cpu-affinity.sh`（配合 `98-ponwrt-tuning`、`98-ponwrt-net`、`99-mt7916-cpu-affinity` 热插拔）接管；
   * 对白名单机型（含 `hg5585f-*`、`hg5385f-*`、`zn515xg-d`、`hm2004-du`）实施全 bank `airoha_eth.0~3`/`4~7` 与 `mt7915e`/NPU/PON 4 核零撞核隔离，并对 `phy1-ap0` 精准启用 `rps_cpus=3`；
   * 按整机内存自动分档缩放 Socket/TCP 缓冲（`256MB → 2MB`、`512MB → 4MB`、`1GB+ → 8MB`），配合 `99-ponwrt-optimized.conf`（`bbr + fq_codel`、`tcp_orphan_retries=2`、`vm.swappiness=10`、`netdev_max_backlog=4096`、`nf_conntrack_max=32768`、`nf_conntrack_tcp_be_liberal=1`）、`honk-ppe-gate.sh` 对 `daens` 命名空间同步注入 `tcp_orphan_retries=2` 防止透明代理 `LAST_ACK` 孤儿堆积、`eth0 rx off`、`pon0 gro on`（`rx-gro-list off`）、`hostapd` `oom_score_adj=-500`、SSDP/WSD 组播 `NOTRACK`、禁用 `br-lan` IGMP Snooping 保护 mDNS/HomeKit、局域网 NTP 重定向与 `30-sidestore.nft`；
-  * 预置 `kmod-sched-ets`、`tc-tiny` 与**默认关闭**的原生硬件 QoS 助手（`/usr/libexec/airoha-hwqos.sh` + `/etc/config/airoha_hwqos` + `airoha-hwqos` 服务/热插拔）：仅用主线 HTB/ETS offload 对 T-CONT 通道做上行 TRTCM 整形与 `2SP+6WRR` 队列调度，通过独立 `inet airoha_hwqos` 表（priority `-5`、`ct original proto-dst` 双向匹配、排除 `br-iptv`、只做奇数 prio 7/5/3 提权不做降级）与 `honk-ppe-gate.sh` 无缝共存且不引入任何自研内核模块。
+  * 预置 `kmod-sched-ets`、`tc-tiny` 与**默认关闭**的原生硬件 QoS v2（`/usr/libexec/airoha-hwqos.sh` + `/etc/config/airoha_hwqos` + LuCI **网络 -> 硬件 QoS** 一键开关面板，支持全系列 AN7581/AN7583 PON 机型及免刷机热更新）：仅用主线 HTB/ETS offload 对 T-CONT 通道做上行 TRTCM 整形与 `2SP+6WRR` 队列调度，采用**全奇数四级中置锚点（`Q7 控制 SP+分桶熔断 > Q5 交互 > Q3 默认锚点 > Q1 低优 Bulk`）**消除 LAN 侧下行优先级反转，支持 NAS/BT 设备与 `DSCP CS1` 低优让路、Honk 透明代理（`dae0`）单向无乱序大象流沉降及 WAN VLAN 802.1p 映射自动保护，与 `honk-ppe-gate.sh` 完全解耦且零后台常驻进程。
 
 ### 5. PON 链路自愈、OLT 兼容与 IPTV 1302 根治（`patches/`，共 16 个）
 * **`patches/`（通过 `scripts/customize.sh` 的 `apply_feed_patch` 容错应用）**：
@@ -152,27 +152,30 @@ ssh root@192.168.1.1 "/sbin/sysupgrade /tmp/sysupgrade.itb"
 
 Web 升级可在 **系统 -> 备份/升级** 上传对应机型的 `-squashfs-sysupgrade.itb` 并保持勾选 **保留配置**；救砖可通过 U-Boot Web 刷入对应机型的 `-initramfs-recovery.itb`。
 
-### 可选：原生硬件 QoS（`airoha-hwqos`，默认关闭）
+### 可选：原生硬件 QoS v2（`airoha-hwqos` + LuCI 一键开关，默认关闭）
 
 > [!NOTE]
-> **HG5585F-CT 实机压测验收与设计边界**
-> - **默认关闭**：`/etc/config/airoha_hwqos` 中 `enabled='0'`；未启用时内核补丁 `999-05` 与原行为严格等价。
+> **全机型兼容、HG5585F-CT 实机压测验收与 v2 架构护栏**
+> - **适用范围与一键管理**：适用于本仓**全部 16 款 AN7581 PON 机型**（及同架构 AN7583 PON 机型），可在 LuCI **网络 -> 硬件 QoS** 页面一键热启停、自动按 88% 换算带宽并查看实时队列统计；默认 `enabled='0'`（未启用时内核补丁 `999-05` 与原行为严格等价，零常驻进程）。
 > - **实测收益（50M 签约上行实测稳态均值 ~56 Mbps，设 `upload_mbit=48`）**：`HTB` 与 `ETS` 均成功 `offloaded`（`QDMA1_CHAN_QOS_MODE: 0x11111111 → 0x11111131`），与 PPE 硬件转发及 Honk 共存零掉线、下行 `557~869 Mbps` 零损；满载 16 并发上传下，上行响应度由 **`81 RPM` (`736 ms`) 提升 4.36× 至 `353 RPM` (`170 ms`)**，HTTP loaded 延迟由 **`2.10 s` 骤降 81.5% 至 `388 ms`**，Q7 严格优先 ICMP 全程稳定在 **`p50=8.4 ms / p95=9.7 ms`**。
-> - **`upload_mbit` 校准要点**：运营商 BRAS 突发令牌桶会拉高测速仪前 1–2 秒读数，请按 **15–20 秒稳态上行均值的 `85%~90%`** 设置（例如稳态 ~56 Mbps 设 `48`；设 `58` 会溢出回 BRAS 失去整形意义）。
-> - **为何保持 QDMA1 `WRED` 默认关闭**：实机在 4K SRAM 池 QDMA1 上分别验证了 `0.8%~14.9%`（QDMA0 同款）与 `0.4%~3.1%` 极温和 WRED，均因单 FIFO 流盲随机丢包误杀新建连接的 TCP SYN（触发数秒 RTO 重传，响应度跌至 `45~47 RPM`）；因此保持 `TXQ_CNGST=0xE00700FA` 与 `DYN_QUEUE_THR=0x08000020` 原厂默认阈值，依靠跨队列硬件隔离（`prio7_dport` / `prio5_dport` / 可选 `prio3_dport`）获得最佳低延迟体验。
-> - **安全红线**：若业务 T-CONT 落在 **QDMA 通道 0**（与 OMCI/OAM 共享），脚本默认拒绝整形；**`prio7_dport`（SP）请仅放 DNS/NTP/ICMP 等极低带宽控制流量**，切勿填入 HTTP/BT/网盘等大流量端口以免饿死默认队列；开启前已绑定 PPE 的长连接保持原队列直到老化重建。
+> - **全奇数中置锚点与代理大象流沉降**：采用 **`Q7 (控制 SP+分桶限速熔断) > Q5 (交互高权) > Q3 (默认锚点) > Q1 (Bulk 低权)`**，既避开补丁 `708` 偶数/零值哨兵陷阱，又在 LAN 侧默认 SP 下保持 `7>5>3>1` 严格单调无反转；支持将 NAS/下载机（`bulk_ip`/`bulk_mac`）、BT 端口（`prio1_dport`）及 `DSCP CS1` 归入 `Q1`，并对未进 PPE 的 Honk 透明代理（`dae0`）连接按累计上行字节（默认 `8 MiB`）执行 `Q3 → Q1` 单向无乱序自动沉降。
+> - **为何保持 QDMA1 `WRED` 默认关闭**：实机在 4K SRAM 池 QDMA1 上分别验证了 `0.8%~14.9%` 与 `0.4%~3.1%` WRED，均因单 FIFO 无流感知随机丢包误杀新建 TCP SYN（触发数秒 RTO 重传，响应度跌至 `45~47 RPM`）；因此保持原厂阈值并绝不篡改线速 DSCP/ECN 字节。
+> - **安全红线**：业务 T-CONT 若落在 **QDMA 通道 0**（共享 OMCI/OAM）默认拒绝整形；`prio7_dport` 自动拦截 `80/443` 等高吞吐端口并设分桶速率帽（超限回落 `Q5` 零丢包）；自动同步上网 VLAN `0:X` 802.1p 映射；启用前已绑定 PPE 的旧连接维持原队列直至自然老化。
 
 ```bash
-# 启用示例（以稳态上行 ~55 Mbps 设 48 Mbit/s 为例）
+# 方式一：浏览器进入 LuCI -> 网络 -> 硬件 QoS，填入带宽并点击「⚡ 一键开启硬件 QoS」
+
+# 方式二：命令行启用示例（以稳态上行 ~55 Mbps 设 48 Mbit/s 为例）
 uci set airoha_hwqos.main.enabled=1
 uci set airoha_hwqos.main.upload_mbit=48
-# 可选：为游戏/语音等中低速率交互端口单独分配 WRR 队列 3
-# uci set airoha_hwqos.main.prio3_dport='27015-27050'
+# 可选：指定游戏端口进 Q5 高优、NAS 下载机进 Q1 低优
+# uci set airoha_hwqos.main.prio5_dport='22 3389 41641 27015-27050'
+# uci set airoha_hwqos.main.bulk_ip='192.168.1.200'
 uci commit airoha_hwqos
 /usr/libexec/airoha-hwqos.sh start
 /usr/libexec/airoha-hwqos.sh status
 
-# 一键回退
+# 一键无痕回退
 /usr/libexec/airoha-hwqos.sh stop
 uci set airoha_hwqos.main.enabled=0
 uci commit airoha_hwqos

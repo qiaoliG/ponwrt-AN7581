@@ -1,19 +1,36 @@
-
-# AN7581 原生硬件 QoS（HTB+ETS offload 到 QDMA1，PPE 硬转发与 CPU/代理流统一受控）
-# 启用：uci set airoha_hwqos.main.enabled=1; uci set airoha_hwqos.main.upload_mbit=<稳态上行×0.85~0.90>; uci commit; /etc/init.d/airoha-hwqos restart
+# AN7581 / AN7583 原生硬件 QoS v2（HTB+ETS offload 到 QDMA1，PPE 硬转发与 CPU/Honk 代理流统一受控）
+# 队列架构（全奇数中置锚点，兼容 flowtable 708 补丁且消除 LAN 侧优先级反转）：
+#   Q7 (SP+分桶熔断): 控制面微流量 (ICMP / DNS / NTP)
+#   Q5 (高权 WRR)   : 高优交互 / 游戏 / 语音 / SSH / 指定主力设备
+#   Q3 (中权 WRR)   : 默认常规流量锚点
+#   Q1 (低权 WRR)   : 低优 Bulk / BT 端口 / NAS 下载机 / DSCP CS1 / 代理长传大象流自动沉降
 config hwqos 'main'
 	option enabled '0'
-	# 上行整形速率（Mbit/s），必须设置；请按 15~20s 稳态上行均值的 85%~90% 设置（避开运营商 BRAS 突发桶虚高）
+	# 上行整形速率（Mbit/s），启用时必须 > 0；请按 15~20s 稳态上行均值的 85%~90% 设置（避开运营商 BRAS 突发桶虚高）
 	option upload_mbit '0'
-	# T-CONT 所在 QDMA 通道：auto = 从 airoha-xpon datapath 统计自动检测
+	# 上行物理接口（默认 pon0，兼容全部 AN7581/AN7583 PON 机型）
+	option device 'pon0'
+	# T-CONT 所在 QDMA 通道：auto = 从 airoha-xpon datapath 自动检测活跃业务通道（优先非 0 业务通道）
 	option channel 'auto'
 	# 通道 0 与 OMCI/OAM 控制帧共享，默认拒绝整形
 	option force_channel0 '0'
-	# 严格优先（队列 7 SP）：仅放极低速率控制类流量，切勿放 HTTP/BT/网盘等大流量端口
+	# 严格优先（队列 7 SP）：仅放极低速率控制类端口；80/443 等大流量端口会被自动拦截降档，并受分桶速率帽保护
 	option prio7_dport '53 123 853'
-	# WRR 高权重（队列 5）：高交互管理/隧道端口（如 SSH / RDP / WireGuard / Tailscale）
+	# 高优交互（队列 5 WRR）：SSH / 远程桌面 / WireGuard / Tailscale / 游戏语音端口（支持区间如 27015-27050）
 	option prio5_dport '22 3389 41641'
-	# WRR 中高权重（队列 3，可选，默认空）：可填游戏/语音等中低速率交互端口（如 '27015-27050'），避免与默认队列 Q0 大象流争抢
+	# 兼容旧版 prio3_dport 字段（若非空将自动并入队列 5 交互提权层）
 	option prio3_dport ''
-	# WRR 队列 0..5 的 quantum（队列 0 = 默认流量）
-	option quanta '4000 1000 1500 1500 2000 3000'
+	# 低优后台（队列 1 WRR，可选）：BT / PT / 网盘同步等大流量端口（如 '6881-6889 51413'）
+	option prio1_dport ''
+	# 高优主力设备 IPv4 / MAC（可选，空格分隔，如电竞主机/办公电脑，进入队列 5）
+	option high_ip ''
+	option high_mac ''
+	# 低优下载设备 IPv4 / MAC（可选，空格分隔，如 NAS / 下载机，进入队列 1）
+	option bulk_ip ''
+	option bulk_mac ''
+	# 只读识别客户端标准后台标记 DSCP CS1（如 qBittorrent/后台更新）自动归入队列 1（不篡改线速 DSCP）
+	option trust_dscp_cs1 '1'
+	# Honk 透明代理 (dae0) 及本机未进 PPE 出站连接的单向大象流沉降阈值（MiB，0=关闭；先快后慢零 TCP 乱序）
+	option proxy_elephant_mb '8'
+	# WRR 队列 Q0..Q5 的 quantum（Q1=600 低优保底, Q3=3000 默认主力, Q5=4500 交互高权）
+	option quanta '2000 600 1500 3000 2000 4500'
