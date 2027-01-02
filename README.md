@@ -59,9 +59,9 @@
 | **内核配置与板级/DTS** | 默认 `aes-generic`，无 BTF/KPROBES/WATCHDOG_SYSFS | 开启 ARM64 NEON 位切片 AES（剔除 EIP-93）、`DEBUG_INFO_BTF`/`KPROBES`/`BPF_EVENTS`、`WATCHDOG_SYSFS`、`procd` 28s 看门狗对齐、`07_an7581_bsp_wifi_mac`、全系列 AN7581 内置 GSW PHY 统一 `phylib` 轮询（移除 `interrupts = <1..4>`）、DTS/LED 补强、`kmod-regulator-userspace-consumer` |
 | **Wi-Fi (`mt76`) 与 `firewall4`** | 上游 `mt76` 未解除 SER 后 NPU `retired`；`fw4` 无 Honk 门控/TUN 排除/硬卸载加固 | 新增 `mt76` `137`/`138`（SER 恢复与 `PS_SYNC v2`）及条件目录 `patches-airoha/` `146`/`147`（98K 拆分 A-MSDU 即时释放与停 5GHz 保留共享硬件帧头转换）；`firewall4` `001–007`（含网桥流表 `hw=1` 门控与 `nft -c` 逐口降级）+ `55-fw4-offload-check` / `50-fw4-bridge-reload` / `55-fw4-pppoe-reload` 热插拔护栏 |
 | **中断亲和、网络与硬件 QoS** | 上游 `airoha-irq-affinity` + `ponwrt-net-tune`；无 `tc`/`sch_ets` | `99-custom-settings` 统一禁用上游两脚本，改由 `ponwrt-net-tuning.sh` + `mt7916-cpu-affinity.sh` 接管：全 bank 4 核零撞核隔离、`eth0 rx off`、`pon0 gro on`（`rx-gro-list off`）、按内存分档缓冲（`256M→2M / 512M→4M / 1G+→8M`）、`hostapd` OOM 保护、SoC `ondemand` 按需变频（500MHz~1.2GHz）；预置 `kmod-sched-ets`、`tc-tiny` 与**默认关闭**的 `airoha-hwqos` 原生硬件 QoS（详见下文使用与风险提示，已移除无效死配置 `luci-app-hqos`） |
-| **PON 链路自愈与 IPTV 1302** | 无 XG-PON `O5` 自愈、无硬件组播门控与多厂商 OLT 补丁 | 17 个浮动 Feed 补丁（`patches/01–17`，含 O5 测距 ACK 修复、硬件组播 GEM 门控 `auto`、华为/中兴 OMCI ME 332/Test/Reboot 与实时 SFF-8472 光功率回填 `ANI-G` + ME 350 原厂默认值、10G-EPON 静默发现恢复、EN7572 单槽校准自动借用与空表防过驱、IPTV QoS 与不支持模式防误切拦截）+ `airoha-pond`/`airoha-pon-debug`/PON 诊断页 + `br-iptv` & `rtp2httpd` |
+| **PON 链路自愈与 IPTV 1302** | 无 XG-PON `O5` 自愈、无硬件组播门控与多厂商 OLT 补丁 | 16 个浮动 Feed 补丁（`patches/`，含 O5 测距 ACK 修复、硬件组播 GEM 门控 `auto`、华为/中兴 OMCI ME 332/Test/Reboot 与实时 SFF-8472 光功率回填 `ANI-G` + ME 350 原厂默认值、10G-EPON 静默发现恢复、EN7572 单槽校准自动借用与空表防过驱、IPTV QoS 与不支持模式防误切拦截）+ `airoha-pond`/`airoha-pon-debug`/PON 诊断页 + `br-iptv` & `rtp2httpd` |
 | **透明代理、去广告与 512MB 内存** | 无 Honk / Lucky / AWAvenue | 原生集成 `honk`（`v0.1.0-beta.8` + `doona-lite 0.1.0-rc.10`）+ `luci-app-honk` + `honk-ppe-gate.sh` + `sb/sb-bonk/sb-honk`（cgroup `high=max / max=288M` + jemalloc `narenas:1,tcache_max:4096`）、**AWAvenue 秋风广告规则**（`No.Unwelcome`，零常驻进程 dnsmasq 整合 + 白名单与原子校验）、`lucky` + `luci-app-lucky`、`ddns-scripts-cloudflare`、`zram-swap`、停空转 `ttyd`、删 `ovpn`/内置默认关闭的 `tailscale`（`GOMEMLIMIT=48MiB` + 96MiB 硬上限） |
-| **LuCI 主题与硬件观测** | 默认 Bootstrap，缺三温/分核 CPU/NPU 看板 | 自动追踪最新 **MaoFan（猫点饭）** Release（编译时拉取最新 tag，当前上游 `v1.3.6`）并设为默认 + **Vantage** & **Footstrap** + **[Enceka/luci-app-airoha-npu](https://github.com/Enceka/luci-app-airoha-npu) v1.4.0**（中文硬件卸载驾驶舱与 CPU 调频）+ `/sbin/tempinfo`（三温，与主页 CPU 温度口径统一）+ `/sbin/cpuusage`（4 核实时） |
+| **LuCI 主题与硬件观测** | 默认 Bootstrap，缺三温/分核 CPU/NPU 看板 | 内置 **[52Lxcloud/luci-theme-lxinwrt](https://github.com/52Lxcloud/luci-theme-lxinwrt) v1.0.0**（极简轻量、零后台进程零空闲 CPU/内存占用、已对齐 AN7581 `thermal_zone0/1` 最高 CPU 核心温度）并设为默认 + **Vantage** & **Footstrap** + **[Enceka/luci-app-airoha-npu](https://github.com/Enceka/luci-app-airoha-npu) v1.4.0**（中文硬件卸载驾驶舱与 CPU 调频）+ `/sbin/tempinfo`（三温，与主页 CPU 温度口径统一）+ `/sbin/cpuusage`（4 核实时） |
 | **CI/CD 流水线** | 官方按目标构建 | `build-zn504.yml` 单次全量产出 16 款 AN7581 PON 机型 + `.ccache`/`host*`/`tool*` 三合一缓存轮转 + Rust `download-ci-llvm=false` & `AArch64;X86` 裁剪（冷编提速 ~75%）+ 中文 Release 摘要块与成对 `Revert` 自动抵消 |
 
 ### 1. Airoha 内核定制补丁（`target/linux/airoha/patches-6.18/`，共 16 个，另含通用 6.18 补丁）
@@ -103,14 +103,13 @@
   * 按整机内存自动分档缩放 Socket/TCP 缓冲（`256MB → 2MB`、`512MB → 4MB`、`1GB+ → 8MB`），配合 `99-ponwrt-optimized.conf`（`bbr + fq_codel`、`tcp_orphan_retries=2`、`vm.swappiness=10`、`netdev_max_backlog=4096`、`nf_conntrack_max=32768`、`nf_conntrack_tcp_be_liberal=1`）、`honk-ppe-gate.sh` 对 `daens` 命名空间同步注入 `tcp_orphan_retries=2` 防止透明代理 `LAST_ACK` 孤儿堆积、`eth0 rx off`、`pon0 gro on`（`rx-gro-list off`）、`hostapd` `oom_score_adj=-500`、SSDP/WSD 组播 `NOTRACK`、禁用 `br-lan` IGMP Snooping 保护 mDNS/HomeKit、局域网 NTP 重定向与 `30-sidestore.nft`；
   * 预置 `kmod-sched-ets`、`tc-tiny` 与**默认关闭**的原生硬件 QoS 助手（`/usr/libexec/airoha-hwqos.sh` + `/etc/config/airoha_hwqos` + `airoha-hwqos` 服务/热插拔）：仅用主线 HTB/ETS offload 对 T-CONT 通道做上行 TRTCM 整形与 `2SP+6WRR` 队列调度，通过独立 `inet airoha_hwqos` 表（priority `-5`、`ct original proto-dst` 双向匹配、排除 `br-iptv`、只做奇数 prio 7/5/3 提权不做降级）与 `honk-ppe-gate.sh` 无缝共存且不引入任何自研内核模块。
 
-### 5. PON 链路自愈、OLT 兼容与 IPTV 1302 根治（`patches/01–17`）
-* **`patches/01–17`（通过 `scripts/customize.sh` 的 `apply_feed_patch` 容错应用）**：
+### 5. PON 链路自愈、OLT 兼容与 IPTV 1302 根治（`patches/`，共 16 个）
+* **`patches/`（通过 `scripts/customize.sh` 的 `apply_feed_patch` 容错应用）**：
   * `01`：EN7572 EPON 激光冷启动采样防抖保护；
   * `02`：LuCI 支持切换 24 字节 LOID 补零方向并直显 16 进制 Wire Bytes；
   * `03`：IPTV Error 1302 根治——强制组播口关闭 MAC 学习（`learning=0` + `isolate=1`）并锁定上游 BNG 静态 FDB，防止单线复用下组播翻转覆盖业务表项；
   * `04`：LuCI 刷机断连等待修复；
   * `05`：XG-PON `O5` 稳态 `RX MBI FIFO overrun` 自愈（持续 >5s 且累计 >=10 次自动 `restart_mac`，带 60s 冷却与 `xgpon_rx_overrun_recovery` 参数开关）；
-  * `06`：MaoFan 采集器零正则 conntrack 快路径补丁（上游已重构时自动检测并安全跳过）；
   * `07`：保留 OLT 下发的全部 CTC OAM VLAN 实例（上限 32 条）；
   * `08`：华为 GPON/XG-PON OLT 私有 OMCI ME（`0xfff9`/`0xffb1`/`65330`/`65346`）与 `ANI-G` 实例 `1` 响应兼容；
   * `09`：XG-PON `O5` 稳态测距 ACK 修复，根治上游 O5 误触发 Deactivate 掉线回归；
@@ -131,7 +130,7 @@
 * **常用服务预装**：原生集成 `package/lucky` + `package/luci-app-lucky`、`ddns-scripts-cloudflare`、`zram-swap` (`lzo-rle`)、`luci-app-diskman`、`kmod-sched-ets`、`tc-tiny`、uHTTPd `443` HTTPS 监听、`kmod-mtd-rw`、`ethtool`、`iperf3`（已移除无对应 feed 源的无效死配置 `luci-app-hqos`；CPU 调频与持久化已统一由 `luci-app-airoha-npu` 接管，移除冲突的 `luci-app-cpufreq`）。
 
 ### 7. LuCI 主题与硬件遥测观测
-* **MaoFan（猫点饭）自动追踪最新正式版**：`scripts/customize.sh` 自动从 `huladabang/luci-theme-maofan` 拉取最新 `v*.*.*` Release Tag（当前上游 **`v1.3.6`**，原生支持 Airoha AN7581 光口状态、收发光功率与光模块温度显示，统一三源流量账本并增强硬件卸载/桥接 WAN 流量统计与大连接数 CPU 占用）并集成 `maofan-data`、`maofan-stun`、`luci-theme-maofan`、`luci-app-maofan` 设为默认主题。
+* **LxinWrt 极简轻量默认主题**：内置 `package/luci-theme-lxinwrt`（**[52Lxcloud/luci-theme-lxinwrt](https://github.com/52Lxcloud/luci-theme-lxinwrt) v1.0.0**）并设为默认主题（旧版 MaoFan 保留配置升级自动平滑迁移）；纯静态前端 + ucode 模板，**零后台守护进程、关闭网页后 0% CPU 与 0 KB 内存占用**（切后台标签页自动暂停轮询），并已适配 AN7581 `thermal_zone0`/`thermal_zone1` 取最高 CPU 核心温度，与 `/sbin/tempinfo` 及 NPU 面板口径完全一致。
 * **多主题可选**：内置完整的 **Vantage** 主题与仪表盘（`files/www/luci-static/vantage*`、`luci.vantage` ucode RPC）以及 **Footstrap** 主题（`luci-theme-footstrap`）。
 * **硬件状态面板**：升级集成 **[Enceka/luci-app-airoha-npu](https://github.com/Enceka/luci-app-airoha-npu) v1.4.0**（+ `luci-i18n-airoha-npu-zh-cn` 中文包：支持终端流量走向/芯片端口双模式 SVG 拓扑、PPE 单流实时速率下钻、MT7916 98K NPU 固件识别、DT `reserved-memory` 解析、CDM4/WDMA 多频无线子卡、静态缓存低开销与 CPU 调频/PLL 超频）、`/sbin/tempinfo`（三温）以及 `/sbin/cpuusage`（4 核 200ms 实时分核占用）。
 
@@ -207,7 +206,7 @@ make -j$(nproc) || make -j1 V=s
 - **[shb110119](https://github.com/shb110119)**（[openwrt-pon-userspace#14](https://github.com/pbs05/openwrt-pon-userspace/pull/14)）& **[yomiel-s](https://github.com/yomiel-s)**（[openwrt-pon-userspace#17](https://github.com/pbs05/openwrt-pon-userspace/pull/17)）：CTC OAM 全量 VLAN 实例保留与华为 OLT 私有 OMCI ME / `ANI-G` 兼容修复。
 - **[LazuliKao / qwe-qaq](https://github.com/qwe-qaq)**（[pbs05/ponwrt#123](https://github.com/pbs05/ponwrt/pull/123)）：FiberHome AN4475-G2 `u-boot,env-redundant-bool-layout` 与 `spi_nand` ECC 引擎对齐修复。
 - **[lurenjia1213](https://github.com/lurenjia1213)**（[pbs05/ponwrt#169](https://github.com/pbs05/ponwrt/pull/169)）：AN7581 GDM3/4 2.5G 口 `Link Down` 与 XFI PCS 复位导致的 MBI TX 永久死锁根因定位与修复补丁。
-- **[huladabang/luci-theme-maofan](https://github.com/huladabang/luci-theme-maofan)**：MaoFan（猫点饭）LuCI 主题与统计仪表盘组件。
+- **[52Lxcloud/luci-theme-lxinwrt](https://github.com/52Lxcloud/luci-theme-lxinwrt)**：极简轻量、零后台进程的 LxinWrt LuCI 主题与独立 Dashboard。
 - **[OpenONU/OpenONU](https://github.com/OpenONU/OpenONU)**（含原 [OpenONU/AN758x](https://github.com/OpenONU/AN758x)）：`nft_fullcone` `O(1)` 哈希元组索引与分批 GC（`012`）、XG-PON `O5` 测距 ACK 修复（`09`）、硬件组播 GEM 门控与 IPTV QoS（`10`/`12`）、华为/中兴 OMCI ME 332/Test/Reboot 扩展（`11`/`14`）、SkyHigh & XTX C 系列 SPI-NAND 修复、`airoha_eth` 分片 RX 续描述符复用 `q->skb->dev` 防静默丢包（`953`）、`procd` 看门狗 28s 对齐、`en7581_pci_disable` 原子上下文防睡眠（`609-03`）、AN7581 E2 芯片 PCS 手动 RX 校准（`745`）、MT7530 扫描前释放 PHY 复位（`746`）、无 MAC 分区共享随机 OUI 兜底（`998-08`）、`firewall4` `macvlan` 下层口流表支持（`006`）以及 host Rust LLVM 目标裁剪（`AArch64;X86`）。
 - **[ztb666ai/Actions-OpenWrt-AN758X](https://github.com/ztb666ai/Actions-OpenWrt-AN758X)**：AN7581 内核 ARM64 NEON 位切片 AES 配置、聚合 PON 光模块温度的 `/sbin/tempinfo`、多核 CPU 使用率采集 `/sbin/cpuusage` 与 `patch-luci-cpuusage.sh`，以及 `kmod-regulator-userspace-consumer` 防 `regulator-output` USB 断电参考。
 - **[1018ji/build-ponwrt-daily](https://github.com/1018ji/build-ponwrt-daily)** & **[legna05](https://github.com/legna05)**：CI Ccache 与工具链缓存架构实践。

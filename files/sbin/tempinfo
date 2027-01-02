@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# 温度遥测辅助脚本（CPU 取 cpu* 热区最高温与 Maofan 对齐 / WiFi / PON 光模块）
+# 温度遥测辅助脚本（CPU 取 cpu* 热区最高温与 LxinWrt 仪表盘对齐 / WiFi / PON 光模块）
 # 参考自 ztb666ai/Actions-OpenWrt-AN758X
 # 输出示例：CPU: 58.7°C, WiFi: 46.0°C 48.0°C, PON: 43.4°C
 
@@ -35,7 +35,7 @@ jf() {
 	printf '%s' "$PON_JSON" | /usr/bin/jsonfilter -q -e "$1" 2>/dev/null
 }
 
-# CPU 温度（取所有 cpu* 热区最高温，与 Maofan 仪表盘保持一致；无匹配时回退 thermal_zone0）
+# CPU 温度（取所有 cpu* 热区最高温，与 LxinWrt 仪表盘保持一致；无匹配时回退 thermal_zone0）
 cpu_temp=""
 cpu_max=""
 for z in "$THERMAL_PATH"/thermal_zone*; do

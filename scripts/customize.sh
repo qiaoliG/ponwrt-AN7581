@@ -36,48 +36,10 @@ if [ ! -d "./package/luci-theme-footstrap" ]; then
     rm -rf "$tmp_theme"
 fi
 
-# 3.1 集成 MaoFan（猫点饭）最新正式版主题与仪表盘 (maofan-data + maofan-stun + luci-theme-maofan + luci-app-maofan)
-MAOFAN_STAMP="./package/maofan-data/.maofan-commit"
-echo "--> Importing huladabang/luci-theme-maofan (latest release) packages..."
-tmp_maofan="$(mktemp -d)"
-    git clone --depth 1 https://github.com/huladabang/luci-theme-maofan.git "$tmp_maofan/maofan"
-    git -C "$tmp_maofan/maofan" fetch --tags --depth 1 origin >/dev/null 2>&1 || true
-    MAOFAN_REF="$(git -C "$tmp_maofan/maofan" tag -l 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -n1 || true)"
-    if [ -n "$MAOFAN_REF" ]; then
-        echo "--> Checking out latest MaoFan release tag: ${MAOFAN_REF}"
-        git -C "$tmp_maofan/maofan" checkout --detach "refs/tags/${MAOFAN_REF}"
-    else
-        MAOFAN_REF="main"
-        echo "--> No release tag found, using default branch (${MAOFAN_REF})"
-    fi
-    MAOFAN_SHA="$(git -C "$tmp_maofan/maofan" rev-parse HEAD)"
-    for pkg in maofan-data maofan-stun luci-theme-maofan luci-app-maofan; do
-        if [ ! -f "$tmp_maofan/maofan/packages/$pkg/Makefile" ]; then
-            echo "Error: missing packages/$pkg in luci-theme-maofan" >&2
-            rm -rf "$tmp_maofan"
-            exit 1
-        fi
-        rm -rf "./package/$pkg"
-        cp -a "$tmp_maofan/maofan/packages/$pkg" "./package/$pkg"
-    done
-    printf '%s\n' "$MAOFAN_SHA" > "$MAOFAN_STAMP"
-    chmod 0755 ./package/maofan-data/root/etc/init.d/maofan-collector \
-        ./package/maofan-data/root/usr/libexec/maofan-run \
-        ./package/maofan-data/root/usr/libexec/maofan-upgrade.sh \
-        ./package/maofan-data/root/usr/libexec/rpcd/maofan 2>/dev/null || true
-    chmod 0755 ./package/luci-theme-maofan/root/etc/uci-defaults/* 2>/dev/null || true
-    rm -rf "$tmp_maofan"
-    rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
-if [ -d "./package/maofan-data/root" ] && [ -f "./patches/06-maofan-collector-fast-conntrack-accounting.patch" ]; then
-    if ! grep -q "fast_canon_ct_ip" "./package/maofan-data/root/usr/share/maofan/collector.uc" 2>/dev/null; then
-        if patch -d ./package/maofan-data/root -p1 -N --fuzz=0 --dry-run < "./patches/06-maofan-collector-fast-conntrack-accounting.patch" >/dev/null 2>&1; then
-            echo "--> Applying fast conntrack accounting patch to maofan-data..."
-            patch -d ./package/maofan-data/root -p1 -N --fuzz=0 --no-backup-if-mismatch < "./patches/06-maofan-collector-fast-conntrack-accounting.patch"
-        else
-            echo "--> Skipping patches/06 (not applicable to maofan@${MAOFAN_REF}, using upstream collector.uc)"
-        fi
-    fi
-fi
+# 3.1 确保内置 LxinWrt 主题脚本权限，并清理旧构建缓存残留的 MaoFan 目录
+rm -rf ./package/maofan-data ./package/maofan-stun ./package/luci-theme-maofan ./package/luci-app-maofan 2>/dev/null || true
+chmod 0755 ./package/luci-theme-lxinwrt/root/etc/uci-defaults/* 2>/dev/null || true
+rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
 
 # 4. 集成 Kahen 精华：自动连接 autocore 温度检测至 LuCI 状态界面
 if [ -f "./scripts/integrate-temperature.py" ]; then
